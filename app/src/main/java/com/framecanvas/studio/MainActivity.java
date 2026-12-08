@@ -1453,15 +1453,25 @@ public final class MainActivity extends Activity {
             canvasView.frames().add(frame);
         }
         Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-        for(int i=0;i<imported.size();i++){
-            AnimationFrame target=canvasView.frames().get(start+i);
-            while(target.layers.size()<tracks)target.layers.add(new FrameLayer("轨道 "+(target.layers.size()+1),canvasWidth,canvasHeight));
-            Bitmap source=imported.get(i).composite(Color.TRANSPARENT),destination=target.layers.get(selectedTrackIndex).editBitmap();
-            float scale=Math.min((float)canvasWidth/source.getWidth(),(float)canvasHeight/source.getHeight());float w=source.getWidth()*scale,h=source.getHeight()*scale;
-            new Canvas(destination).drawBitmap(source,null,new android.graphics.RectF((canvasWidth-w)/2f,(canvasHeight-h)/2f,(canvasWidth+w)/2f,(canvasHeight+h)/2f),paint);source.recycle();
-            target.durationMs=imported.get(i).durationMs;target.selectedLayer=selectedTrackIndex;target.invalidatePreview();
-        }
-        ProjectIO.recycle(imported);loopEnd=canvasView.frames().size()-1;canvasView.selectFrame(start);hideImportProgress();setBusy(false,null);refreshTimeline();scheduleAutosave();toast(message+"，已从当前帧插入轨道 "+(selectedTrackIndex+1));
+        Handler insertionHandler=new Handler(Looper.getMainLooper());
+        final int[] position={0};
+        insertionHandler.post(new Runnable(){@Override public void run(){
+            int i=position[0];
+            if(i>=imported.size()){
+                ProjectIO.recycle(imported);loopEnd=canvasView.frames().size()-1;canvasView.selectFrame(start);hideImportProgress();setBusy(false,null);refreshTimeline();scheduleAutosave();toast(message+"，已从当前帧插入轨道 "+(selectedTrackIndex+1));return;
+            }
+            try{
+                AnimationFrame incoming=imported.get(i),target=canvasView.frames().get(start+i);
+                while(target.layers.size()<tracks)target.layers.add(new FrameLayer("轨道 "+(target.layers.size()+1),canvasWidth,canvasHeight));
+                Bitmap source=incoming.composite(Color.TRANSPARENT);incoming.cacheAndRelease();
+                Bitmap destination=target.layers.get(selectedTrackIndex).editBitmap();
+                float scale=Math.min((float)canvasWidth/source.getWidth(),(float)canvasHeight/source.getHeight()),w=source.getWidth()*scale,h=source.getHeight()*scale;
+                new Canvas(destination).drawBitmap(source,null,new android.graphics.RectF((canvasWidth-w)/2f,(canvasHeight-h)/2f,(canvasWidth+w)/2f,(canvasHeight+h)/2f),paint);source.recycle();
+                target.durationMs=incoming.durationMs;target.selectedLayer=selectedTrackIndex;target.invalidatePreview();target.cacheAndRelease();
+                position[0]++;updateImportProgress("正在逐帧写入轨道",Math.min(98,5+position[0]*93/imported.size()));
+                insertionHandler.post(this);
+            }catch(Throwable error){ProjectIO.recycle(imported);failBusy("轨道素材插入失败："+safeMessage(error));}
+        }});
     }
 
     private void saveProject(Uri uri) {

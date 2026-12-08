@@ -49,6 +49,7 @@ public final class AnimationFrame {
     public void setReference(Bitmap value,boolean createPreview) {
         if (reference != null && reference != value && !reference.isRecycled()) reference.recycle();
         FrameDiskCache.delete(referenceCache); referenceCache = null;
+        if (gifSource != null) gifSource.release();
         gifSource = null; reference = value; referenceDirty = value != null; invalidatePreview();
         if (value != null&&createPreview) preview = scaledPreview(value);
     }
@@ -56,6 +57,7 @@ public final class AnimationFrame {
     public void setGifSource(GifFrameSource value) {
         if (reference != null && !reference.isRecycled()) reference.recycle();
         reference = null; FrameDiskCache.delete(referenceCache); referenceCache = null;
+        if (gifSource != null && gifSource != value) gifSource.release();
         gifSource = value; referenceDirty = false; invalidatePreview();
     }
 
@@ -84,7 +86,7 @@ public final class AnimationFrame {
         AnimationFrame copy = new AnimationFrame(width, height);
         copy.layers.get(0).recycle(); copy.layers.clear();
         copy.referenceCache = FrameDiskCache.copy(referenceCache);
-        copy.gifSource = gifSource;
+        copy.gifSource = gifSource == null ? null : gifSource.copy();
         if (preview != null) copy.preview = preview.copy(Bitmap.Config.RGB_565, false);
         for (FrameLayer layer : layers) copy.layers.add(layer.copy());
         copy.selectedLayer = Math.min(selectedLayer, copy.layers.size() - 1);
@@ -168,6 +170,7 @@ public final class AnimationFrame {
     public void recycle() {
         if (reference != null && !reference.isRecycled()) reference.recycle(); reference = null;
         FrameDiskCache.delete(referenceCache); referenceCache = null;
+        if (gifSource != null) gifSource.release(); gifSource = null;
         invalidatePreview();
         for (FrameLayer layer : layers) layer.recycle(); clearHistory();
     }

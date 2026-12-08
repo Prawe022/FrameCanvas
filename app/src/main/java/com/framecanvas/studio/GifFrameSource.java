@@ -17,13 +17,15 @@ public final class GifFrameSource {
         final String id;
         byte[] bytes;
         Movie movie;
+        int references;
         Shared(File file, String id) { this.file = file; this.id = id; }
     }
 
     private final Shared shared;
     private final int timeMs;
+    private boolean released;
 
-    private GifFrameSource(Shared shared, int timeMs) { this.shared = shared; this.timeMs = timeMs; }
+    private GifFrameSource(Shared shared, int timeMs) { this.shared = shared; this.timeMs = timeMs; synchronized(shared){shared.references++;} }
 
     public static Shared create(byte[] bytes, Movie decodedMovie) throws IOException {
         File file = FrameDiskCache.writeSource(bytes, ".gif");
@@ -39,6 +41,20 @@ public final class GifFrameSource {
     public String id() { return shared.id; }
     public File file() { return shared.file; }
     public int timeMs() { return timeMs; }
+    public GifFrameSource copy() { return new GifFrameSource(shared,timeMs); }
+
+    public void release() {
+        synchronized (shared) {
+            if (released) return;
+            released = true;
+            shared.references = Math.max(0, shared.references - 1);
+            if (shared.references == 0) {
+                shared.bytes = null;
+                shared.movie = null;
+                FrameDiskCache.delete(shared.file);
+            }
+        }
+    }
 
     public Bitmap render(int width, int height) {
         synchronized (shared) {
