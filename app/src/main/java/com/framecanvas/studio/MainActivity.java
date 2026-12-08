@@ -131,6 +131,7 @@ public final class MainActivity extends Activity {
     private final Handler thumbnailHandler = new Handler(Looper.getMainLooper());
     private final Runnable thumbnailRunnable = this::refreshCurrentThumbnail;
     private File autosaveFile;
+    private File crashLogFile;
     private File currentManagedProject;
     private String currentProjectName;
     private boolean projectLibraryImportPending;
@@ -154,6 +155,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        installCrashLogger();
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().setStatusBarColor(PANEL_BG);
         getWindow().setNavigationBarColor(PANEL_BG);
@@ -164,6 +166,25 @@ public final class MainActivity extends Activity {
         loopEnd = canvasView.frames().size() - 1;
         refreshTimeline();
         if(!processWorkspaceActive){processWorkspaceActive=true;showProjectBrowser();}else restoreAutosave();
+        showPreviousCrashLog();
+    }
+
+    private void installCrashLogger(){
+        crashLogFile=new File(getFilesDir(),"last_crash.txt");
+        Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
+            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.41.7");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
+            if(previous!=null)previous.uncaughtException(thread,error);
+        });
+    }
+
+    private void showPreviousCrashLog(){
+        if(crashLogFile==null||!crashLogFile.isFile())return;
+        try(FileInputStream input=new FileInputStream(crashLogFile);ByteArrayOutputStream output=new ByteArrayOutputStream()){
+            byte[] buffer=new byte[4096];int count;while((count=input.read(buffer))>0&&output.size()<12000)output.write(buffer,0,count);
+            String report=output.toString("UTF-8");crashLogFile.delete();
+            new Handler(Looper.getMainLooper()).postDelayed(()->new AlertDialog.Builder(this).setTitle("检测到上次闪退原因").setMessage(report).setNegativeButton("关闭",null).setPositiveButton("复制日志",(d,w)->{android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);clipboard.setPrimaryClip(android.content.ClipData.newPlainText("FrameCanvas crash",report));toast("闪退日志已复制");}).show(),500);
+        }catch(Exception ignored){}
     }
 
     @Override protected void onPause() {

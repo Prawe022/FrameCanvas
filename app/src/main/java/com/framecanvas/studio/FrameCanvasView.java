@@ -275,9 +275,11 @@ public final class FrameCanvasView extends View {
             current.clearAllContentWithoutAllocation();
         } else {
             AnimationFrame removed = frames.remove(currentIndex);
-            current = null;
-            removed.recycle();
-            selectFrame(Math.min(currentIndex, frames.size() - 1));
+            currentIndex = Math.min(currentIndex, frames.size() - 1);
+            current = frames.get(currentIndex);
+            if(lastDrawnFrame==removed)lastDrawnFrame=null;
+            postDelayed(removed::recycle,2000);
+            if(listener!=null)listener.onFrameChanged();
         }
         invalidate();
     }
