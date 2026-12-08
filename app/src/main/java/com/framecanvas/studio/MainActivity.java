@@ -582,9 +582,7 @@ public final class MainActivity extends Activity {
         ColorWheelView brushColorWheel = new ColorWheelView(this); brushColorWheel.setColor(canvasView.brush().color);
         brushColorWheel.setListener((color, finished) -> setBrushColor(color, finished));
         panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
-        colorPreview = text(String.format(Locale.US, "#%06X", 0xFFFFFF & canvasView.brush().color), 13, Color.WHITE);
-        colorPreview.setGravity(Gravity.CENTER); colorPreview.setBackground(makeRounded(canvasView.brush().color, 9)); colorPreview.setOnClickListener(v -> showColorDialog());
-        panel.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)));
+        colorPreview = null;
         panel.addView(buildPalette(true)); panel.addView(text("最近绘画使用的颜色", 12, MUTED));
         brushHistoryColorGrid = new GridLayout(this); brushHistoryColorGrid.setColumnCount(5);
         for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> setBrushColor(color, true)); brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(34), dp(28))); }
@@ -596,13 +594,6 @@ public final class MainActivity extends Activity {
         brushPresetLabel = text(canvasView.brush().presetName, 17, TEXT);
         brushPresetLabel.setTypeface(brushPresetLabel.getTypeface(), 1);
         panel.addView(brushPresetLabel);
-        Button importer = panelButton("导入 .myb 或 PNG 笔尖");
-        importer.setOnClickListener(v -> openBrushPicker());
-        panel.addView(importer);
-        brushPreview = new BrushPreviewView(this, canvasView.brush());
-        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(86));
-        previewParams.setMargins(0, dp(8), 0, dp(8));
-        panel.addView(brushPreview, previewParams);
         panel.addView(text("笔刷库（内置 CC0 开源笔刷）", 12, MUTED));
         Spinner spinner = new Spinner(this);
         spinner.setDropDownVerticalOffset(dp(4));
