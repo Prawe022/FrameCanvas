@@ -80,6 +80,7 @@ public final class MainActivity extends Activity {
 
     private FrameCanvasView canvasView;
     private LinearLayout timelineStrip;
+    private HorizontalScrollView timelineScroll;
     private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
     private volatile int thumbnailGeneration;
     private LinearLayout layerList;
@@ -793,13 +794,13 @@ public final class MainActivity extends Activity {
         addTimelineAction(actions, "循环终点", v -> { loopEnd = canvasView.currentIndex(); if (loopStart > loopEnd) loopStart = loopEnd; updateTimelineSelection(); scheduleAutosave(); });
         addTimelineAction(actions, "全区循环", v -> { loopStart = 0; loopEnd = canvasView.frames().size() - 1; updateTimelineSelection(); scheduleAutosave(); });
         area.addView(actions, new LinearLayout.LayoutParams(dp(282), ViewGroup.LayoutParams.MATCH_PARENT));
-        HorizontalScrollView horizontal = new HorizontalScrollView(this);
-        horizontal.setFillViewport(true);
+        timelineScroll = new HorizontalScrollView(this);
+        timelineScroll.setFillViewport(true);
         timelineStrip = new LinearLayout(this);
         timelineStrip.setOrientation(LinearLayout.HORIZONTAL);
         timelineStrip.setGravity(Gravity.CENTER_VERTICAL);
-        horizontal.addView(timelineStrip);
-        area.addView(horizontal, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        timelineScroll.addView(timelineStrip);
+        area.addView(timelineScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return area;
     }
 
@@ -944,7 +945,16 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void selectFrame(int index) { canvasView.selectFrame(index); updateTimelineSelection(); refreshLayers(); }
+    private void selectFrame(int index) { canvasView.selectFrame(index); updateTimelineSelection(); refreshLayers(); if (playing) keepCurrentFrameVisible(); }
+
+    private void keepCurrentFrameVisible() {
+        if (timelineScroll == null || timelineItems.isEmpty()) return;
+        int index = canvasView.currentIndex();
+        if (index < 0 || index >= timelineItems.size()) return;
+        View item = timelineItems.get(index);
+        timelineScroll.post(() -> timelineScroll.smoothScrollTo(
+                Math.max(0, item.getLeft() + item.getWidth() / 2 - timelineScroll.getWidth() / 2), 0));
+    }
 
     private void updateTimelineSelection() {
         if (frameStatus == null) return;
@@ -1173,7 +1183,7 @@ public final class MainActivity extends Activity {
 
     private void saveManagedProjectCommand(){if(currentManagedProject!=null){saveManagedProject(currentManagedProject,true);return;}EditText input=new EditText(this);input.setHint("项目名称");new AlertDialog.Builder(this).setTitle("保存项目").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",(d,w)->{String name=input.getText().toString().trim();if(name.isEmpty()){toast("请输入项目名称");return;}File file=managedProjectFile(name);if(file.exists()){toast("项目名称已经存在");return;}currentProjectName=name;currentManagedProject=file;saveManagedProject(file,true);}).show();}
 
-    private void saveManagedProject(File file,boolean notify){setBusy(true,"正在保存项目…");List<AnimationFrame> copy=ProjectIO.snapshot(canvasView.frames());int saveFps=fps,saveStart=loopStart,saveEnd=loopEnd;new Thread(()->{File temporary=new File(file.getParentFile(),file.getName()+".tmp");try(OutputStream output=new FileOutputStream(temporary)){writeManagedPreview(file,copy.get(0));ProjectIO.save(output,copy,saveFps,saveStart,saveEnd);if(file.exists()&&!file.delete())throw new IllegalStateException("无法覆盖项目");if(!temporary.renameTo(file))throw new IllegalStateException("无法完成保存");runOnUiThread(()->{setBusy(false,null);if(notify)toast("项目“"+currentProjectName+"”已保存");});}catch(Exception e){runOnUiThread(()->failBusy("项目保存失败："+safeMessage(e)));}finally{if(temporary.exists())temporary.delete();ProjectIO.recycle(copy);}},"managed-project-save").start();}
+    private void saveManagedProject(File file,boolean notify){setBusy(true,"正在保存项目…");showImportProgress("正在准备保存项目…",2);List<AnimationFrame> copy=ProjectIO.snapshot(canvasView.frames());updateImportProgress("正在准备保存项目",8);int saveFps=fps,saveStart=loopStart,saveEnd=loopEnd;new Thread(()->{File temporary=new File(file.getParentFile(),file.getName()+".tmp");try(OutputStream output=new FileOutputStream(temporary)){writeManagedPreview(file,copy.get(0));ProjectIO.save(output,copy,saveFps,saveStart,saveEnd,p->updateImportProgress("正在保存项目",p));if(file.exists()&&!file.delete())throw new IllegalStateException("无法覆盖项目");if(!temporary.renameTo(file))throw new IllegalStateException("无法完成保存");runOnUiThread(()->{hideImportProgress();setBusy(false,null);if(notify)toast("项目“"+currentProjectName+"”已保存");});}catch(Exception e){runOnUiThread(()->failBusy("项目保存失败："+safeMessage(e)));}finally{if(temporary.exists())temporary.delete();ProjectIO.recycle(copy);}},"managed-project-save").start();}
 
     private void writeManagedPreview(File project,AnimationFrame frame)throws Exception{Bitmap composite=frame.composite(Color.rgb(32,35,44));Bitmap cover=scaleProjectCover(composite);composite.recycle();try(OutputStream output=new FileOutputStream(managedPreviewFile(project))){if(!cover.compress(Bitmap.CompressFormat.PNG,100,output))throw new IllegalStateException("无法保存项目封面");}finally{cover.recycle();}}
 
@@ -1305,13 +1315,15 @@ public final class MainActivity extends Activity {
 
     private void saveProject(Uri uri) {
         setBusy(true, "正在保存分层工程…");
+        showImportProgress("正在准备保存项目…", 2);
         List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
+        updateImportProgress("正在准备保存项目", 8);
         int saveFps = fps, saveStart = loopStart, saveEnd = loopEnd;
         new Thread(() -> {
             try (OutputStream output = getContentResolver().openOutputStream(uri)) {
                 if (output == null) throw new IllegalStateException("无法创建工程文件");
-                ProjectIO.save(output, copy, saveFps, saveStart, saveEnd);
-                runOnUiThread(() -> { setBusy(false, null); toast("分层工程已保存"); });
+                ProjectIO.save(output, copy, saveFps, saveStart, saveEnd, p -> updateImportProgress("正在保存项目", p));
+                runOnUiThread(() -> { hideImportProgress(); setBusy(false, null); toast("分层工程已保存"); });
             } catch (Exception e) { runOnUiThread(() -> failBusy("保存失败：" + safeMessage(e))); }
             finally { ProjectIO.recycle(copy); }
         }, "project-save").start();
