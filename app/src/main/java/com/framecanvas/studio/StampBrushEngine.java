@@ -54,7 +54,9 @@ public final class StampBrushEngine {
     }
     public void cancel(){target=null;}
 
-    private boolean isFountainPen(){return settings!=null&&"真实书写弹性钢笔".equals(settings.presetName);}
+    // All drawing brushes now share the continuous distance-resampled stamp path.
+    // The former ribbon/band renderers remain only for project compatibility.
+    private boolean isFountainPen(){return false;}
     private boolean isPixelBrush(){return settings!=null&&"像素笔".equals(settings.presetName);}
     private boolean isAlcoholMarker(){return settings!=null&&"真实酒精马克笔".equals(settings.presetName);}
     private boolean isCrayon(){return settings!=null&&"真实纸纹圆头蜡笔".equals(settings.presetName);}
@@ -62,7 +64,7 @@ public final class StampBrushEngine {
     private boolean isChalk2(){return settings!=null&&"粉笔2".equals(settings.presetName);}
     private boolean isChalk(){return isChalk1()||isChalk2();}
     private boolean isRoundTexture(){return isCrayon()||isChalk()||isAlcoholMarker();}
-    private boolean isPencilOrCrayon(){return settings!=null&&(settings.type==BrushSettings.Type.PENCIL||isRoundTexture());}
+    private boolean isPencilOrCrayon(){return false;}
     private void moveFountainPen(float rawX,float rawY,float rawPressure){long now=System.nanoTime();float dt=Math.max(1f/240f,Math.min(.08f,(now-penTime)/1_000_000_000f)),distance=(float)Math.hypot(rawX-inputX,rawY-inputY),rawSpeed=distance/dt;penSpeed=penSpeed*.62f+rawSpeed*.38f;float p=penPressure+(Math.max(.03f,Math.min(1f,rawPressure))-penPressure)*.836f,base=Math.max(.2f,1f-settings.smoothing*.76f),ratio=Math.min(1f,distance/Math.max(7f,settings.size*4.5f)),follow=base+(1f-base)*ratio*.92f,x=inputX+(rawX-inputX)*follow,y=inputY+(rawY-inputY)*follow,dx=x-penX,dy=y-penY,dist=(float)Math.hypot(dx,dy);inputX=x;inputY=y;penTime=now;if(dist<.05f)return;float step=Math.max(2f,Math.min(5.5f,settings.size*Math.max(.10f,settings.spacing)));int count=Math.max(1,Math.min(64,(int)Math.ceil(dist/step)));float sx=penX,sy=penY,sp=penPressure;for(int i=1;i<=count;i++){float t=i/(float)count,nx=sx+dx*t,ny=sy+dy*t,np=sp+(p-sp)*t;drawFountainBand(penX,penY,nx,ny,penPressure,np,penSpeed);penX=nx;penY=ny;penPressure=np;}moved=true;}
 
     private float penCurve(float p){p=Math.max(.03f,Math.min(1f,p));return .12f+.88f*(float)Math.pow(p,1.55);}
