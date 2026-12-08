@@ -30,12 +30,16 @@ public final class GifEncoder implements AutoCloseable {
     }
 
     public void writeFrame(Bitmap bitmap) throws IOException {
+        writeFrame(bitmap, delayCs * 10);
+    }
+
+    public void writeFrame(Bitmap bitmap, int delayMs) throws IOException {
         if (closed) throw new IOException("Encoder is closed");
         if (bitmap.getWidth() != width || bitmap.getHeight() != height) {
             throw new IllegalArgumentException("All GIF frames must have the same size");
         }
 
-        writeGraphicControlExtension();
+        writeGraphicControlExtension(Math.max(2, Math.round(delayMs / 10f)));
         writeImageDescriptor();
         byte[] indexed = quantize(bitmap);
         byte[] compressed = lzwCompress(indexed);
@@ -75,12 +79,12 @@ public final class GifEncoder implements AutoCloseable {
         out.write(0);
     }
 
-    private void writeGraphicControlExtension() throws IOException {
+    private void writeGraphicControlExtension(int frameDelayCs) throws IOException {
         out.write(0x21);
         out.write(0xF9);
         out.write(4);
         out.write(0x04); // restore to background disabled; keep previous frame
-        writeShort(delayCs);
+        writeShort(frameDelayCs);
         out.write(0);
         out.write(0);
     }

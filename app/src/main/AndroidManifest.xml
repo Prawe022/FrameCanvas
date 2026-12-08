@@ -4,7 +4,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="逐帧画布"
+        android:label="帧绘动画"
         android:supportsRtl="true">
         <activity
             android:name=".MainActivity"
