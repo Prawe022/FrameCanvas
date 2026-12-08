@@ -12,6 +12,7 @@ import java.io.DataOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.Deflater;
@@ -124,6 +125,27 @@ public final class FrameDiskCache {
         if (directory == null) throw new IllegalStateException("帧缓存尚未初始化");
         File file = new File(directory, "source_" + NEXT.incrementAndGet() + extension);
         try (FileOutputStream output = new FileOutputStream(file)) { output.write(bytes); }
+        return file;
+    }
+
+    /** Streams a project entry to the session cache without retaining it in the Java heap. */
+    public static File writeSource(InputStream input, String extension, long maxBytes) throws IOException {
+        if (directory == null) throw new IllegalStateException("帧缓存尚未初始化");
+        File file = new File(directory, "source_" + NEXT.incrementAndGet() + extension);
+        long total = 0;
+        try (BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(file), 64 * 1024)) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) >= 0) {
+                total += count;
+                if (total > maxBytes) throw new IOException("工程条目过大");
+                output.write(buffer, 0, count);
+            }
+        } catch (Exception e) {
+            file.delete();
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException(e);
+        }
         return file;
     }
 

@@ -64,6 +64,18 @@ public final class AnimationFrame {
         gifSource = value; referenceDirty = false; invalidatePreview();
     }
 
+    /** Takes ownership of an extracted reference PNG and decodes it lazily on first display. */
+    public synchronized void setReferenceCache(File value) {
+        if (reference != null && !reference.isRecycled()) reference.recycle();
+        reference = null;
+        FrameDiskCache.delete(referenceCache);
+        referenceCache = value;
+        if (gifSource != null) gifSource.release();
+        gifSource = null;
+        referenceDirty = false;
+        invalidatePreview();
+    }
+
     public synchronized Bitmap previewBitmap() {
         if (preview == null) {
             boolean drawingEmpty = true;

@@ -48,6 +48,15 @@ public final class FrameLayer {
         dirty = true;
     }
 
+    /** Takes ownership of an extracted PNG and keeps it encoded until the layer is viewed or edited. */
+    public synchronized void setCacheFile(File value) {
+        if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+        bitmap = null;
+        if (cacheFile != value) FrameDiskCache.delete(cacheFile);
+        cacheFile = value;
+        dirty = false;
+    }
+
     public FrameLayer duplicate() {
         FrameLayer copy = copy();
         copy.name = name + " 副本";
