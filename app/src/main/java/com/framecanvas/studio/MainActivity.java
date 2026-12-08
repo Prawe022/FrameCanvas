@@ -817,6 +817,9 @@ public final class MainActivity extends Activity {
         timelineArea.addView(timelineScrollBar,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(26)));
         timelineScroll = new HorizontalScrollView(this);
         timelineScroll.setFillViewport(true);
+        timelineScroll.setLayerType(View.LAYER_TYPE_HARDWARE,null);
+        timelineScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        timelineScroll.setHorizontalFadingEdgeEnabled(false);
         if(Build.VERSION.SDK_INT>=23)timelineScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{if(!syncingTimelineScroll&&timelineScrollBar!=null)timelineScrollBar.setProgress(Math.min(timelineScrollBar.getMax(),x));});
         timelineStrip = new LinearLayout(this);
         timelineStrip.setOrientation(LinearLayout.HORIZONTAL);
@@ -882,10 +885,16 @@ public final class MainActivity extends Activity {
     }
 
     private void moveFrameAndShow(int direction) {
+        int oldIndex=canvasView.currentIndex();
         canvasView.moveCurrentFrame(direction);
-        canvasView.selectFrame(canvasView.currentIndex());
-        refreshTimeline(); refreshCurrentThumbnail(); refreshLayers(); canvasView.invalidate(); keepCurrentFrameVisible(); scheduleAutosave();
+        int newIndex=canvasView.currentIndex();
+        if(oldIndex!=newIndex&&timelineItems.size()==canvasView.frames().size()){
+            LinearLayout item=timelineItems.remove(oldIndex);timelineStrip.removeView(item);timelineItems.add(newIndex,item);timelineStrip.addView(item,newIndex);rebindTimelineItemActions();
+        }
+        updateTimelineSelection();refreshLayers();canvasView.invalidate();updateTimelineScrollRange();keepCurrentFrameVisible(false);scheduleAutosave();
     }
+
+    private void rebindTimelineItemActions(){for(LinearLayout item:timelineItems){item.setOnClickListener(v->selectFrame(timelineItems.indexOf(item)));item.setOnLongClickListener(v->{selectFrame(timelineItems.indexOf(item));showDurationDialog();return true;});}}
 
     private void strokeUndo() {
         if (!canvasView.undo()) toast("当前图层没有可撤销的笔画");
@@ -952,8 +961,8 @@ public final class MainActivity extends Activity {
             TextView number = text((i + 1) + " · " + frames.get(i).durationMs + "ms", 11, TEXT);
             number.setGravity(Gravity.CENTER);
             item.addView(number, new LinearLayout.LayoutParams(dp(106), dp(30)));
-            item.setOnClickListener(v -> selectFrame(index));
-            item.setOnLongClickListener(v -> { selectFrame(index); showDurationDialog(); return true; });
+            item.setOnClickListener(v -> selectFrame(timelineItems.indexOf(item)));
+            item.setOnLongClickListener(v -> { selectFrame(timelineItems.indexOf(item)); showDurationDialog(); return true; });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(118), dp(112));
             params.setMargins(dp(3), 0, dp(3), 0);
             timelineStrip.addView(item, params);
@@ -1014,13 +1023,13 @@ public final class MainActivity extends Activity {
 
     private void selectFrame(int index) { canvasView.selectFrame(index); canvasView.currentFrame().selectedLayer=Math.min(selectedTrackIndex,canvasView.currentFrame().layers.size()-1); updateTimelineSelection(); refreshLayers(); updateActiveTrackButton(); if (playing) keepCurrentFrameVisible(); }
 
-    private void keepCurrentFrameVisible() {
+    private void keepCurrentFrameVisible() { keepCurrentFrameVisible(true); }
+    private void keepCurrentFrameVisible(boolean smooth) {
         if (timelineScroll == null || timelineItems.isEmpty()) return;
         int index = canvasView.currentIndex();
         if (index < 0 || index >= timelineItems.size()) return;
         View item = timelineItems.get(index);
-        timelineScroll.post(() -> timelineScroll.smoothScrollTo(
-                Math.max(0, item.getLeft() + item.getWidth() / 2 - timelineScroll.getWidth() / 2), 0));
+        timelineScroll.post(() -> {int x=Math.max(0,item.getLeft()+item.getWidth()/2-timelineScroll.getWidth()/2);if(smooth)timelineScroll.smoothScrollTo(x,0);else timelineScroll.scrollTo(x,0);});
     }
 
     private void updateTimelineSelection() {
