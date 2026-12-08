@@ -8,6 +8,10 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
+import android.graphics.BitmapShader;
+import android.graphics.Matrix;
+import android.graphics.Path;
+import android.graphics.Shader;
 
 import java.util.Random;
 import java.util.LinkedHashMap;
@@ -24,25 +28,37 @@ public final class StampBrushEngine {
     private Canvas target;private BrushSettings settings;private int tipKey;
     private float downX,downY,inputX,inputY,curveX,curveY,lastPressure,stablePressure,lastTilt,lastOrientation;
     private float distanceToNext;private int stampIndex;private boolean moved,silky;
+    private final Paint pencilOuter=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG|Paint.FILTER_BITMAP_FLAG),pencilCore=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG|Paint.FILTER_BITMAP_FLAG);
+    private Bitmap pencilOuterTexture,pencilCoreTexture;private float pencilX,pencilY,pencilPressure;
 
     public void setSilky(boolean enabled){silky=enabled;}
     public void prepare(BrushSettings brush){settings=brush;ensureTips();}
 
     public void begin(Canvas canvas,BrushSettings brush,float x,float y,float pressure){begin(canvas,brush,x,y,pressure,0f,0f);}
-    public void begin(Canvas canvas,BrushSettings brush,float x,float y,float pressure,float tilt,float orientation){target=canvas;settings=brush;random.setSeed(System.nanoTime());downX=inputX=curveX=x;downY=inputY=curveY=y;stablePressure=normalizePressure(pressure);lastPressure=stablePressure;lastTilt=tilt;lastOrientation=orientation;distanceToNext=0f;stampIndex=0;moved=false;ensureTips();configurePaint();}
+    public void begin(Canvas canvas,BrushSettings brush,float x,float y,float pressure,float tilt,float orientation){target=canvas;settings=brush;random.setSeed(System.nanoTime());downX=inputX=curveX=x;downY=inputY=curveY=y;stablePressure=normalizePressure(pressure);lastPressure=stablePressure;lastTilt=tilt;lastOrientation=orientation;distanceToNext=0f;stampIndex=0;moved=false;if(brush.type==BrushSettings.Type.PENCIL){pencilX=x;pencilY=y;pencilPressure=stablePressure;configurePencil();}else{ensureTips();configurePaint();}}
 
     public void move(float x,float y,float pressure){move(x,y,pressure,lastTilt,lastOrientation);}
     public void move(float rawX,float rawY,float pressure,float tilt,float orientation){
-        if(target==null)return;float p=filteredPressure(pressure),smoothing=Math.max(0f,Math.min(.95f,settings.smoothing));float follow=Math.max(.24f,1f-smoothing*(silky?.78f:.62f));float x=inputX+(rawX-inputX)*follow,y=inputY+(rawY-inputY)*follow;
+        if(target==null)return;if(settings.type==BrushSettings.Type.PENCIL){movePencil(rawX,rawY,pressure);return;}float p=filteredPressure(pressure),smoothing=Math.max(0f,Math.min(.95f,settings.smoothing));float follow=Math.max(.24f,1f-smoothing*(silky?.78f:.62f));float x=inputX+(rawX-inputX)*follow,y=inputY+(rawY-inputY)*follow;
         if(Math.hypot(x-inputX,y-inputY)<.015f)return;float midX=(inputX+x)*.5f,midY=(inputY+y)*.5f;stampQuadratic(curveX,curveY,inputX,inputY,midX,midY,lastPressure,p,lastTilt,tilt,lastOrientation,orientation);curveX=midX;curveY=midY;inputX=x;inputY=y;lastPressure=p;lastTilt=tilt;lastOrientation=orientation;moved=true;
     }
 
     public void end(float rawX,float rawY,float pressure){
-        if(target==null)return;float p=pressure>.01f?filteredPressure(pressure):lastPressure;
+        if(target==null)return;if(settings.type==BrushSettings.Type.PENCIL){movePencil(rawX,rawY,pressure);target=null;return;}float p=pressure>.01f?filteredPressure(pressure):lastPressure;
         if(!moved)drawDab(rawX,rawY,p,lastTilt,lastOrientation,0f);else{float endX=(inputX+rawX)*.5f,endY=(inputY+rawY)*.5f;stampQuadratic(curveX,curveY,inputX,inputY,endX,endY,lastPressure,p,lastTilt,lastTilt,lastOrientation,lastOrientation);stampSegment(endX,endY,rawX,rawY,p,p,lastTilt,lastTilt,lastOrientation,lastOrientation);}
         target=null;
     }
     public void cancel(){target=null;}
+
+    private void movePencil(float rawX,float rawY,float pressure){float p=filteredPressure(pressure),follow=Math.max(.22f,1f-settings.smoothing*.74f),x=inputX+(rawX-inputX)*follow,y=inputY+(rawY-inputY)*follow,dx=x-pencilX,dy=y-pencilY,dist=(float)Math.hypot(dx,dy);inputX=x;inputY=y;if(dist<.01f)return;float step=Math.max(1.25f,Math.min(4f,settings.size*Math.max(.08f,settings.spacing)));int count=Math.max(1,Math.min(72,(int)Math.ceil(dist/step)));float sx=pencilX,sy=pencilY,sp=pencilPressure;for(int i=1;i<=count;i++){float t=i/(float)count,nx=sx+dx*t,ny=sy+dy*t,np=sp+(p-sp)*t;drawPencilBand(pencilX,pencilY,nx,ny,pencilPressure,np);pencilX=nx;pencilY=ny;pencilPressure=np;}moved=true;}
+
+    private void drawPencilBand(float x1,float y1,float x2,float y2,float p1,float p2){float dx=x2-x1,dy=y2-y1,len=(float)Math.hypot(dx,dy);if(len<.001f)return;float nx=-dy/len,ny=dx/len,w1=settings.size*sizeFactor(p1)*.5f,w2=settings.size*sizeFactor(p2)*.5f;drawBandLayer(x1,y1,x2,y2,nx,ny,w1,w2,pencilOuter,1f);drawBandLayer(x1,y1,x2,y2,nx,ny,w1,w2,pencilCore,Math.max(.2f,Math.min(.9f,.58f+settings.hardness*.12f)));}
+
+    private void drawBandLayer(float x1,float y1,float x2,float y2,float nx,float ny,float w1,float w2,Paint p,float ratio){Path q=new Path();q.moveTo(x1+nx*w1*ratio,y1+ny*w1*ratio);q.lineTo(x2+nx*w2*ratio,y2+ny*w2*ratio);q.lineTo(x2-nx*w2*ratio,y2-ny*w2*ratio);q.lineTo(x1-nx*w1*ratio,y1-ny*w1*ratio);q.close();target.drawPath(q,p);}
+
+    private void configurePencil(){if(pencilOuterTexture==null){pencilOuterTexture=makeGraphite(96,32,.68f,.78f,.13f,13579,false);pencilCoreTexture=makeGraphite(96,32,.84f,.78f,.13f,97531,true);}float base=settings.opacity*settings.flow*.88f;pencilOuter.reset();pencilOuter.setAntiAlias(true);pencilOuter.setDither(true);pencilOuter.setShader(new BitmapShader(pencilOuterTexture,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT));pencilOuter.setColorFilter(new PorterDuffColorFilter(settings.color,PorterDuff.Mode.SRC_IN));pencilOuter.setAlpha(Math.round(255f*base*.56f));pencilCore.reset();pencilCore.setAntiAlias(true);pencilCore.setDither(true);pencilCore.setShader(new BitmapShader(pencilCoreTexture,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT));pencilCore.setColorFilter(new PorterDuffColorFilter(settings.color,PorterDuff.Mode.SRC_IN));pencilCore.setAlpha(Math.round(255f*base*(.40f+settings.hardness*.42f)));}
+
+    private static Bitmap makeGraphite(int width,int height,float density,float grain,float breakup,int seed,boolean core){Bitmap b=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);int[] px=new int[width*height];Random r=new Random(seed);for(int y=0;y<height;y++){float vertical=y/(float)Math.max(1,height-1),edge=(float)Math.pow(Math.max(0f,1f-Math.abs(vertical*2f-1f)),core?.36f:.70f);for(int x=0;x<width;x++){float n=.46f+r.nextFloat()*.54f;if(r.nextFloat()>density)n*=.30f;if(r.nextFloat()<breakup*(core?.55f:1f))n*=.03f+r.nextFloat()*.19f;if(r.nextFloat()<grain*.12f)n=Math.min(1f,n+.25f+r.nextFloat()*.30f);int a=Math.max(0,Math.min(255,Math.round(edge*n*(core?.92f:.72f)*255f)));px[y*width+x]=Color.argb(a,255,255,255);}}b.setPixels(px,0,width,0,0,width,height);return b;}
 
     private void stampQuadratic(float x0,float y0,float cx,float cy,float x1,float y1,float p0,float p1,float tilt0,float tilt1,float orientation0,float orientation1){float estimate=(float)(Math.hypot(cx-x0,cy-y0)+Math.hypot(x1-cx,y1-cy));int steps=Math.max(1,Math.min(12,(int)Math.ceil(estimate/4f)));float px=x0,py=y0,pp=p0,pt=tilt0,po=orientation0;for(int i=1;i<=steps;i++){float t=i/(float)steps,u=1f-t,nx=u*u*x0+2f*u*t*cx+t*t*x1,ny=u*u*y0+2f*u*t*cy+t*t*y1,np=p0+(p1-p0)*t,nt=tilt0+(tilt1-tilt0)*t,no=orientation0+(orientation1-orientation0)*t;stampSegment(px,py,nx,ny,pp,np,pt,nt,po,no);px=nx;py=ny;pp=np;pt=nt;po=no;}}
 
