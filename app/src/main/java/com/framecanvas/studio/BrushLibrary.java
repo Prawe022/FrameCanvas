@@ -15,7 +15,7 @@ import java.util.Map;
 
 /** Independent, in-memory brush presets backed by the bundled CC0 MyPaint set. */
 public final class BrushLibrary {
-    private static final List<String> CURATED=Arrays.asList("pen.myb","dry_brush.myb","pencil.myb","charcoal.myb","calligraphy.myb","marker_fat.myb","marker_small.myb","pointy_ink.myb");
+    private static final List<String> CURATED=Arrays.asList("pen.myb","dry_brush.myb","pencil.myb","charcoal.myb","calligraphy.myb","marker_fat.myb","marker_small.myb","brush.myb","pointy_ink.myb");
     private final List<BrushSettings> presets = new ArrayList<>();
     private final Map<String, BrushSettings> defaults = new HashMap<>();
     private final SharedPreferences preferences;
@@ -119,13 +119,14 @@ public final class BrushLibrary {
         else if(file.equals("calligraphy.myb")){brush.presetName="粉笔1";brush.type=BrushSettings.Type.TEXTURE;brush.size=14f;brush.tipShape=BrushSettings.TipShape.ROUND;brush.grainKind=BrushSettings.GrainKind.CHARCOAL;brush.grainStrength=.9f;brush.grainScale=2.5f;brush.grainMode=BrushSettings.GrainMode.TEXTURIZED;brush.flow=.75f;brush.opacity=.9f;brush.hardness=.85f;brush.pressureSize=.35f;brush.pressureOpacity=.55f;brush.spacing=.16f;brush.smoothing=.18f;brush.scatter=0f;brush.sizeJitter=0f;brush.rotationJitter=0f;brush.roundness=1f;}
         else if(file.equals("marker_fat.myb")){brush.presetName="粉笔2";brush.type=BrushSettings.Type.TEXTURE;brush.size=16f;brush.tipShape=BrushSettings.TipShape.ROUND;brush.grainKind=BrushSettings.GrainKind.CHARCOAL;brush.grainStrength=.62f;brush.grainScale=3.8f;brush.grainMode=BrushSettings.GrainMode.TEXTURIZED;brush.flow=.78f;brush.opacity=.90f;brush.hardness=.88f;brush.pressureSize=.18f;brush.pressureOpacity=.34f;brush.spacing=.15f;brush.smoothing=.14f;brush.scatter=0f;brush.sizeJitter=0f;brush.rotationJitter=0f;brush.roundness=1f;}
         else if(file.equals("marker_small.myb")){brush.presetName="像素笔";brush.type=BrushSettings.Type.INKING;brush.size=14f;brush.tipShape=BrushSettings.TipShape.CHISEL;brush.grainKind=BrushSettings.GrainKind.NONE;brush.grainStrength=0f;brush.flow=1f;brush.opacity=1f;brush.hardness=1f;brush.pressureSize=.62f;brush.pressureOpacity=.10f;brush.spacing=.10f;brush.smoothing=.02f;brush.scatter=0f;brush.sizeJitter=0f;brush.rotationJitter=0f;brush.roundness=1f;brush.angle=0f;brush.followStroke=0f;}
+        else if(file.equals("brush.myb")){brush.presetName="真实酒精马克笔";brush.type=BrushSettings.Type.TEXTURE;brush.size=18f;brush.tipShape=BrushSettings.TipShape.ROUND;brush.grainKind=BrushSettings.GrainKind.CANVAS;brush.grainStrength=.26f;brush.grainScale=2.8f;brush.grainMode=BrushSettings.GrainMode.TEXTURIZED;brush.flow=.62f;brush.opacity=.68f;brush.hardness=.92f;brush.pressureSize=.42f;brush.pressureOpacity=.42f;brush.spacing=.12f;brush.smoothing=.12f;brush.scatter=0f;brush.sizeJitter=0f;brush.rotationJitter=0f;brush.roundness=1f;brush.angle=0f;}
         else if(file.equals("dry_brush.myb")){brush.presetName="铅笔1";brush.type=BrushSettings.Type.PENCIL;brush.size=8.5f;brush.tipShape=BrushSettings.TipShape.PENCIL;brush.grainKind=BrushSettings.GrainKind.PAPER;brush.grainStrength=.78f;brush.grainScale=.68f;brush.grainMode=BrushSettings.GrainMode.TEXTURIZED;brush.flow=.58f;brush.opacity=.92f;brush.hardness=.62f;brush.pressureSize=.78f;brush.pressureOpacity=0f;brush.spacing=.16f;brush.smoothing=.22f;brush.roundness=1f;brush.scatter=0f;brush.sizeJitter=0f;brush.rotationJitter=0f;}
         else if(file.equals("blur.myb")){brush.type=BrushSettings.Type.AIRBRUSH;brush.tipShape=BrushSettings.TipShape.AIRBRUSH;brush.hardness=.08f;brush.flow=.2f;brush.pressureSize=.12f;brush.pressureOpacity=.75f;brush.spacing=.07f;}
         else if(file.equals("ink_eraser.myb")){brush.type=BrushSettings.Type.ERASER;brush.tipShape=BrushSettings.TipShape.ROUND;brush.hardness=.9f;brush.flow=1f;brush.opacity=1f;brush.scatter=0f;brush.sizeJitter=0f;brush.pressureSize=0f;brush.pressureOpacity=0f;}
     }
 
     private static int rank(String name) {
-        String[] order = {"pen.myb","pointy_ink.myb","marker_small.myb","pencil.myb","charcoal.myb","calligraphy.myb","marker_fat.myb","dry_brush.myb","blur.myb","ink_eraser.myb"};
+        String[] order = {"pen.myb","pointy_ink.myb","marker_small.myb","brush.myb","pencil.myb","charcoal.myb","calligraphy.myb","marker_fat.myb","dry_brush.myb","blur.myb","ink_eraser.myb"};
         for (int i = 0; i < order.length; i++) if (order[i].equals(name)) return i;
         return 100;
     }
