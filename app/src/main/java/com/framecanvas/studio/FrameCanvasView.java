@@ -552,7 +552,8 @@ public final class FrameCanvasView extends View {
                 }
                 if (!drawing) return false;
                 int history = event.getHistorySize();
-                for (int i = 0; i < history; i++) {
+                int historyStride = Math.max(1, (history + 3) / 4);
+                for (int i = historyStride - 1; i < history; i += historyStride) {
                     float[] old = {event.getHistoricalX(i), event.getHistoricalY(i)};
                     viewToCanvas.mapPoints(old);
                     brushEngine.move(old[0],old[1],event.getHistoricalPressure(i),event.getHistoricalAxisValue(MotionEvent.AXIS_TILT,i),event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION,i));
