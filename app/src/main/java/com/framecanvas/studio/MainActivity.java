@@ -93,7 +93,7 @@ public final class MainActivity extends Activity {
     private Button toolBrushButton;
     private Button toolEraserButton;
     private Button toolPickerButton;
-    private Button toolFillButton, toolShapeButton, toolSelectButton, toolTextButton, toolGuideButton, toolPenButton;
+    private Button toolFillButton, toolShapeButton, toolSelectButton, toolTextButton, toolGuideButton, toolPenButton, toolSmoothButton;
     private Button fingerModeButton;
     private FrameLayout inspectorContent;
     private View inspectorView;
@@ -356,10 +356,11 @@ public final class MainActivity extends Activity {
         toolTextButton = railButton("文字"); toolTextButton.setOnClickListener(v -> showTextPanel());
         toolGuideButton = railButton("辅助线"); toolGuideButton.setOnClickListener(v -> showGridPanel());
         toolPenButton = railButton("钢笔"); toolPenButton.setOnClickListener(v -> showPenPanel());
+        toolSmoothButton = railButton("绘制平滑"); toolSmoothButton.setOnClickListener(v -> {canvasView.setSilkySmoothing(!canvasView.isSilkySmoothing());updateToolSelection();toast(canvasView.isSilkySmoothing()?"绘制平滑已开启":"绘制平滑已关闭");});
         Button insertImage = railButton("插图"); insertImage.setOnClickListener(v -> openImagePicker());
         rail.addView(toolBrushButton); rail.addView(toolEraserButton); rail.addView(toolPickerButton);
         rail.addView(toolFillButton); rail.addView(toolShapeButton); rail.addView(toolSelectButton);
-        rail.addView(toolTextButton); rail.addView(toolPenButton); rail.addView(toolGuideButton); rail.addView(insertImage);
+        rail.addView(toolTextButton); rail.addView(toolPenButton); rail.addView(toolGuideButton); rail.addView(toolSmoothButton); rail.addView(insertImage);
         updateToolSelection();
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setVerticalScrollBarEnabled(false); scroll.addView(rail); return scroll;
     }
@@ -390,6 +391,7 @@ public final class MainActivity extends Activity {
         setToolHighlight(toolSelectButton, FrameCanvasView.ToolMode.SELECT);
         setToolHighlight(toolTextButton, FrameCanvasView.ToolMode.TEXT); setToolHighlight(toolGuideButton, FrameCanvasView.ToolMode.GUIDE);
         setToolHighlight(toolPenButton, FrameCanvasView.ToolMode.PEN);
+        if(toolSmoothButton!=null)toolSmoothButton.setBackground(makeRounded(canvasView.isSilkySmoothing()?ACCENT:Color.rgb(43,47,60),12));
     }
 
     private void activateTool(FrameCanvasView.ToolMode mode) { canvasView.setToolMode(mode); updateToolSelection(); }

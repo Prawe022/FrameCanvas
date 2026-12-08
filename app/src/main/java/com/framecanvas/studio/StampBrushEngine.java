@@ -43,12 +43,12 @@ public final class StampBrushEngine {
 
     public void move(float x,float y,float pressure){move(x,y,pressure,lastTilt,lastOrientation);}
     public void move(float rawX,float rawY,float pressure,float tilt,float orientation){
-        if(target==null)return;if(isFountainPen()){moveFountainPen(rawX,rawY,pressure);return;}if(isPencilOrCrayon()){movePencil(rawX,rawY,pressure);return;}float p=filteredPressure(pressure),smoothing=Math.max(0f,Math.min(.95f,settings.smoothing));float follow=Math.max(.24f,1f-smoothing*(silky?.78f:.62f));float x=inputX+(rawX-inputX)*follow,y=inputY+(rawY-inputY)*follow;
+        if(target==null)return;if(isFountainPen()){moveFountainPen(rawX,rawY,pressure);return;}if(isPencilOrCrayon()){movePencil(rawX,rawY,pressure);return;}float p=filteredPressure(pressure),smoothing=Math.max(0f,Math.min(.95f,settings.smoothing));float rawDistance=(float)Math.hypot(rawX-inputX,rawY-inputY),follow;if(silky){float adaptive=Math.min(1f,rawDistance/Math.max(10f,settings.size*1.5f));follow=.16f+adaptive*.48f;}else follow=Math.max(.24f,1f-smoothing*.62f);float x=inputX+(rawX-inputX)*follow,y=inputY+(rawY-inputY)*follow;
         if(Math.hypot(x-inputX,y-inputY)<.015f)return;float midX=(inputX+x)*.5f,midY=(inputY+y)*.5f;stampQuadratic(curveX,curveY,inputX,inputY,midX,midY,lastPressure,p,lastTilt,tilt,lastOrientation,orientation);curveX=midX;curveY=midY;inputX=x;inputY=y;lastPressure=p;lastTilt=tilt;lastOrientation=orientation;moved=true;
     }
 
     public void end(float rawX,float rawY,float pressure){
-        if(target==null)return;if(isFountainPen()){moveFountainPen(rawX,rawY,pressure);target=null;return;}if(isPencilOrCrayon()){movePencil(rawX,rawY,pressure);if(isRoundTexture()){if(!crayonStarted)drawCrayonCap(rawX,rawY,pencilPressure);else drawCrayonCap(pencilX,pencilY,pencilPressure);}target=null;return;}float p=pressure>.01f?filteredPressure(pressure):lastPressure;
+        if(target==null)return;if(isFountainPen()){moveFountainPen(rawX,rawY,pressure);target=null;return;}if(isPencilOrCrayon()){movePencil(rawX,rawY,pressure);if(isRoundTexture()){if(!crayonStarted)drawCrayonCap(rawX,rawY,pencilPressure);else drawCrayonCap(pencilX,pencilY,pencilPressure);}target=null;return;}if(silky&&moved){rawX=inputX;rawY=inputY;}float p=pressure>.01f?filteredPressure(pressure):lastPressure;
         if(!moved)drawDab(rawX,rawY,p,lastTilt,lastOrientation,0f);else{float endX=(inputX+rawX)*.5f,endY=(inputY+rawY)*.5f;stampQuadratic(curveX,curveY,inputX,inputY,endX,endY,lastPressure,p,lastTilt,lastTilt,lastOrientation,lastOrientation);stampSegment(endX,endY,rawX,rawY,p,p,lastTilt,lastTilt,lastOrientation,lastOrientation);}
         target=null;
     }
