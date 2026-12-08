@@ -1347,17 +1347,20 @@ public final class MainActivity extends Activity {
 
     private void exportGif(Uri uri) {
         setBusy(true, "正在合成 GIF…");
+        showImportProgress("正在准备导出 GIF…", 2);
         List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
         new Thread(() -> {
             try (OutputStream output = getContentResolver().openOutputStream(uri)) {
                 if (output == null) throw new IllegalStateException("无法创建 GIF 文件");
                 try (GifEncoder encoder = new GifEncoder(output, copy.get(0).width(), copy.get(0).height(), fps)) {
-                    for (AnimationFrame frame : copy) {
+                    for (int i = 0; i < copy.size(); i++) {
+                        AnimationFrame frame = copy.get(i);
                         Bitmap composite = frame.composite(Color.WHITE);
                         encoder.writeFrame(composite, frame.durationMs); composite.recycle(); frame.cacheAndRelease();
+                        updateImportProgress("正在导出 GIF", 5 + (i + 1) * 93 / copy.size());
                     }
                 }
-                runOnUiThread(() -> { setBusy(false, null); toast("GIF 已保存"); });
+                runOnUiThread(() -> { hideImportProgress(); setBusy(false, null); toast("GIF 已保存"); });
             } catch (Exception e) { runOnUiThread(() -> failBusy("GIF 导出失败：" + safeMessage(e))); }
             finally { ProjectIO.recycle(copy); }
         }, "gif-export").start();
@@ -1365,13 +1368,15 @@ public final class MainActivity extends Activity {
 
     private void exportMp4(Uri uri) {
         setBusy(true, "正在编码 MP4…");
+        showImportProgress("正在准备导出 MP4…", 2);
         List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
         int exportFps = fps;
         new Thread(() -> {
             try (ParcelFileDescriptor file = getContentResolver().openFileDescriptor(uri, "rw")) {
                 if (file == null) throw new IllegalStateException("无法创建 MP4 文件");
-                Mp4Encoder.encode(file.getFileDescriptor(), copy, exportFps);
-                runOnUiThread(() -> { setBusy(false, null); toast("MP4 已保存"); });
+                Mp4Encoder.encode(file.getFileDescriptor(), copy, exportFps,
+                        p -> updateImportProgress("正在导出 MP4", p));
+                runOnUiThread(() -> { hideImportProgress(); setBusy(false, null); toast("MP4 已保存"); });
             } catch (Exception e) { runOnUiThread(() -> failBusy("MP4 导出失败：" + safeMessage(e))); }
             finally { ProjectIO.recycle(copy); }
         }, "mp4-export").start();
