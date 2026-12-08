@@ -356,7 +356,7 @@ public final class MainActivity extends Activity {
         toolTextButton = railButton("文字"); toolTextButton.setOnClickListener(v -> showTextPanel());
         toolGuideButton = railButton("辅助线"); toolGuideButton.setOnClickListener(v -> showGridPanel());
         toolPenButton = railButton("钢笔"); toolPenButton.setOnClickListener(v -> showPenPanel());
-        toolSmoothButton = railButton("绘制平滑"); toolSmoothButton.setOnClickListener(v -> {canvasView.setSilkySmoothing(!canvasView.isSilkySmoothing());updateToolSelection();toast(canvasView.isSilkySmoothing()?"绘制平滑已开启":"绘制平滑已关闭");});
+        toolSmoothButton = railButton("绘制平滑"); toolSmoothButton.setOnClickListener(v -> showSmoothingPanel());
         Button insertImage = railButton("插图"); insertImage.setOnClickListener(v -> openImagePicker());
         rail.addView(toolBrushButton); rail.addView(toolEraserButton); rail.addView(toolPickerButton);
         rail.addView(toolFillButton); rail.addView(toolShapeButton); rail.addView(toolSelectButton);
@@ -571,6 +571,8 @@ public final class MainActivity extends Activity {
         inspectorPages.set(0, replacement);
         showInspectorPage(0);
     }
+
+    private void showSmoothingPanel(){ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("绘制平滑");scroll.addView(panel);ToggleButton enabled=new ToggleButton(this);enabled.setTextOn("绘制平滑：开启");enabled.setTextOff("绘制平滑：关闭");enabled.setChecked(canvasView.isSilkySmoothing());enabled.setOnCheckedChangeListener((v,on)->{canvasView.setSilkySmoothing(on);updateToolSelection();});panel.addView(enabled,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(48)));panel.addView(text("绘制时显示实时轨迹；抬笔后自动替换成处理后的平滑曲线。",13,MUTED));addSlider(panel,"平滑强度",300,Math.round(canvasView.smoothingStrength()*100),p->canvasView.setSmoothingStrength(p/100f),p->{float v=p/100f;return String.format(Locale.US,"%.2f  %s",v,v<1?"轻度":v<2?"强力":"极强");});showToolView(scroll);updateToolSelection();}
 
     private void showToolView(View view) {
         if (inspectorContent == null) return; if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);

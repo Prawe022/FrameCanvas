@@ -89,6 +89,9 @@ public final class FrameCanvasView extends View {
     private int cursorSampleColor = Color.WHITE;
     private int drawingToolType = MotionEvent.TOOL_TYPE_UNKNOWN;
     private boolean silkySmoothing;
+    private float smoothingStrength = 1.35f;
+    private Bitmap smoothingStrokeSnapshot;
+    private final List<SmoothPoint> smoothingStrokePoints = new ArrayList<>();
     private boolean allowFingerDrawing = true;
     private boolean fingerPanning;
     private GridMode gridMode = GridMode.NONE;
@@ -159,12 +162,14 @@ public final class FrameCanvasView extends View {
     public void addCustomBrush(BrushSettings brush){brushLibrary.addCustom(brush);brushEngine.prepare(brush());invalidate();}
     public boolean deleteCustomBrush(String name){boolean ok=brushLibrary.deleteCustom(name);brushEngine.prepare(brush());invalidate();return ok;}
     public boolean deleteCustomBrush(BrushSettings target){boolean ok=brushLibrary.deleteCustom(target);brushEngine.prepare(brush());invalidate();return ok;}
-    public void cancelTransientInput(){brushEngine.cancel();drawing=false;transforming=false;toolGesture=false;cursorVisible=false;setEnabled(true);setClickable(true);requestFocus();invalidate();}
+    public void cancelTransientInput(){brushEngine.cancel();drawing=false;transforming=false;toolGesture=false;cursorVisible=false;if(smoothingStrokeSnapshot!=null&&!smoothingStrokeSnapshot.isRecycled())smoothingStrokeSnapshot.recycle();smoothingStrokeSnapshot=null;smoothingStrokePoints.clear();setEnabled(true);setClickable(true);requestFocus();invalidate();}
     public boolean renameCustomBrush(String oldName,String newName){return brushLibrary.renameCustom(oldName,newName);}
     public void saveBrushSettings() { brushLibrary.saveCurrent(); }
     public void resetCurrentBrush() { brushLibrary.resetCurrent(); invalidate(); }
     public void setSilkySmoothing(boolean enabled) { silkySmoothing = enabled; brushEngine.setSilky(enabled); }
     public boolean isSilkySmoothing() { return silkySmoothing; }
+    public void setSmoothingStrength(float value){smoothingStrength=Math.max(0f,Math.min(3f,value));}
+    public float smoothingStrength(){return smoothingStrength;}
     public boolean isDrawing() { return drawing; }
     public void setShapeType(ShapeType type) { shapeType = type; }
     public ShapeType shapeType() { return shapeType; }
@@ -549,6 +554,8 @@ public final class FrameCanvasView extends View {
                 if (!mergeRapidDots) current.checkpoint();
                 drawing = true;
                 strokeTravel = 0f;
+                smoothingStrokePoints.clear();
+                if(silkySmoothing){if(smoothingStrokeSnapshot!=null&&!smoothingStrokeSnapshot.isRecycled())smoothingStrokeSnapshot.recycle();smoothingStrokeSnapshot=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true);smoothingStrokePoints.add(new SmoothPoint(x,y,event.getPressure()));}
                 drawingToolType = event.getToolType(0);
                 lastX = x;
                 lastY = y;
@@ -573,11 +580,13 @@ public final class FrameCanvasView extends View {
                     lastX = old[0];
                     lastY = old[1];
                     lastPressure = event.getHistoricalPressure(i);
+                    if(silkySmoothing)addSmoothingPoint(old[0],old[1],event.getHistoricalPressure(i));
                 }
                 brushEngine.move(x,y,event.getPressure(),event.getAxisValue(MotionEvent.AXIS_TILT),event.getAxisValue(MotionEvent.AXIS_ORIENTATION));
                 lastX = x;
                 lastY = y;
                 lastPressure = event.getPressure();
+                if(silkySmoothing)addSmoothingPoint(x,y,event.getPressure());
                 postInvalidateOnAnimation();
                 return true;
             case MotionEvent.ACTION_UP:
@@ -586,7 +595,7 @@ public final class FrameCanvasView extends View {
                     if (inside && listener != null) listener.onColorSampled(sampleColor((int) x, (int) y), true);
                     return true;
                 }
-                if (drawing) { finishStroke(true); return true; }
+                if (drawing) { if(silkySmoothing)addSmoothingPoint(x,y,event.getPressure());finishStroke(true); return true; }
                 break;
         }
         return true;
@@ -900,6 +909,8 @@ public final class FrameCanvasView extends View {
 
     private void finishStroke(boolean notify) {
         brushEngine.end(lastX, lastY, lastPressure);
+        if(silkySmoothing&&smoothingStrokeSnapshot!=null&&smoothingStrokePoints.size()>=3)redrawSmoothedStroke();
+        if(smoothingStrokeSnapshot!=null&&!smoothingStrokeSnapshot.isRecycled())smoothingStrokeSnapshot.recycle();smoothingStrokeSnapshot=null;smoothingStrokePoints.clear();
         drawing = false;
         lastStrokeWasTap = strokeTravel < Math.max(2f, brush().size * .12f);
         lastStrokeEndMs = System.currentTimeMillis();
@@ -910,6 +921,17 @@ public final class FrameCanvasView extends View {
         if (notify && listener != null) listener.onStrokeFinished();
         invalidate();
     }
+
+    private void addSmoothingPoint(float x,float y,float p){float pressure=p>.01f?p:.68f;if(!smoothingStrokePoints.isEmpty()){SmoothPoint last=smoothingStrokePoints.get(smoothingStrokePoints.size()-1);if(Math.hypot(x-last.x,y-last.y)<Math.max(.45f,brush().size*.035f))return;}smoothingStrokePoints.add(new SmoothPoint(x,y,pressure));}
+    private void redrawSmoothedStroke(){List<SmoothPoint> corrected=smoothPath(smoothingStrokePoints,smoothingStrength,brush().size);if(corrected.size()<2)return;Bitmap bitmap=current.currentLayer().editBitmap();bitmap.eraseColor(Color.TRANSPARENT);new Canvas(bitmap).drawBitmap(smoothingStrokeSnapshot,0,0,null);brushEngine.setSilky(false);SmoothPoint first=corrected.get(0);brushEngine.begin(new Canvas(bitmap),brush(),first.x,first.y,first.p);for(int i=1;i<corrected.size();i++){SmoothPoint q=corrected.get(i);brushEngine.move(q.x,q.y,q.p);}SmoothPoint last=corrected.get(corrected.size()-1);brushEngine.end(last.x,last.y,last.p);brushEngine.setSilky(true);}
+    private static List<SmoothPoint> smoothPath(List<SmoothPoint> input,float strength,float brushSize){float level=Math.max(0f,Math.min(3f,strength))/3f;if(input.size()<3||level<=.001f)return new ArrayList<>(input);List<SmoothPoint> a=filterNear(input,.75f+level*(4.5f+brushSize*.055f));if(a.size()<3)return a;a=resample(a,Math.max(.8f,1.15f+level*2.25f));a=relax(a,1+Math.round(level*11f),.25f+level*.64f,1+(int)(level*4f));List<SmoothPoint> fallback=a;a=rdp(a,.35f+level*7.5f+level*brushSize*.18f);if(a.size()<3&&fallback.size()>=3){SmoothPoint start=fallback.get(0),end=fallback.get(fallback.size()-1),best=fallback.get(1);float distance=-1;for(int i=1;i<fallback.size()-1;i++){float d=segmentDistance(fallback.get(i),start,end);if(d>distance){distance=d;best=fallback.get(i);}}a=new ArrayList<>();a.add(start);a.add(best);a.add(end);}a=chaikin(a,2+Math.round(level*6f),.16f+level*.13f);a=relax(a,1+Math.round(level*4f),.18f+level*.38f,1+(int)(level*2f));return resample(a,Math.max(.42f,brushSize*(.082f-level*.032f)));}
+    private static List<SmoothPoint> filterNear(List<SmoothPoint> p,float min){List<SmoothPoint> out=new ArrayList<>();out.add(p.get(0));for(int i=1;i<p.size()-1;i++)if(distance(out.get(out.size()-1),p.get(i))>=min)out.add(p.get(i));SmoothPoint end=p.get(p.size()-1);if(distance(out.get(out.size()-1),end)>.01f)out.add(end);else out.set(out.size()-1,end);return out;}
+    private static List<SmoothPoint> resample(List<SmoothPoint> p,float spacing){if(p.size()<2)return new ArrayList<>(p);List<SmoothPoint> out=new ArrayList<>();out.add(p.get(0));float accumulated=0;SmoothPoint previous=p.get(0);for(int i=1;i<p.size();i++){SmoothPoint end=p.get(i),start=previous;float length=distance(start,end);while(length>1e-5f&&accumulated+length>=spacing){float t=(spacing-accumulated)/length;SmoothPoint n=lerp(start,end,t);out.add(n);start=n;length=distance(start,end);accumulated=0;if(out.size()>2400)return out;}accumulated+=length;previous=end;}SmoothPoint end=p.get(p.size()-1);if(distance(out.get(out.size()-1),end)>.1f)out.add(end);return out;}
+    private static List<SmoothPoint> relax(List<SmoothPoint> p,int passes,float alpha,int radius){List<SmoothPoint> result=new ArrayList<>(p);for(int pass=0;pass<passes&&result.size()>2;pass++){List<SmoothPoint> source=result;result=new ArrayList<>();result.add(source.get(0));for(int i=1;i<source.size()-1;i++){int begin=Math.max(0,i-radius),end=Math.min(source.size()-1,i+radius);float x=0,y=0,pr=0;for(int j=begin;j<=end;j++){x+=source.get(j).x;y+=source.get(j).y;pr+=source.get(j).p;}float count=end-begin+1;SmoothPoint q=source.get(i);result.add(new SmoothPoint(q.x*(1-alpha)+x/count*alpha,q.y*(1-alpha)+y/count*alpha,q.p*(1-alpha)+pr/count*alpha));}result.add(source.get(source.size()-1));}return result;}
+    private static List<SmoothPoint> chaikin(List<SmoothPoint> p,int iterations,float ratio){List<SmoothPoint> result=new ArrayList<>(p);iterations=Math.min(iterations,6);for(int pass=0;pass<iterations&&result.size()>2;pass++){List<SmoothPoint> source=result;result=new ArrayList<>();result.add(source.get(0));for(int i=0;i<source.size()-1;i++){SmoothPoint a=source.get(i),b=source.get(i+1);result.add(lerp(a,b,ratio));result.add(lerp(a,b,1-ratio));if(result.size()>1800)break;}result.add(source.get(source.size()-1));}return result;}
+    private static List<SmoothPoint> rdp(List<SmoothPoint> p,float epsilon){if(p.size()<=2)return new ArrayList<>(p);float max=0;int index=0;for(int i=1;i<p.size()-1;i++){float d=segmentDistance(p.get(i),p.get(0),p.get(p.size()-1));if(d>max){max=d;index=i;}}if(max<=epsilon){List<SmoothPoint> out=new ArrayList<>();out.add(p.get(0));out.add(p.get(p.size()-1));return out;}List<SmoothPoint> left=rdp(new ArrayList<>(p.subList(0,index+1)),epsilon),right=rdp(new ArrayList<>(p.subList(index,p.size())),epsilon);left.remove(left.size()-1);left.addAll(right);return left;}
+    private static float segmentDistance(SmoothPoint p,SmoothPoint a,SmoothPoint b){float dx=b.x-a.x,dy=b.y-a.y,l=dx*dx+dy*dy;if(l<1e-7f)return distance(p,a);float t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/l)),x=a.x+dx*t,y=a.y+dy*t;return(float)Math.hypot(p.x-x,p.y-y);}
+    private static float distance(SmoothPoint a,SmoothPoint b){return(float)Math.hypot(a.x-b.x,a.y-b.y);}private static SmoothPoint lerp(SmoothPoint a,SmoothPoint b,float t){return new SmoothPoint(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.p+(b.p-a.p)*t);}private static final class SmoothPoint{final float x,y,p;SmoothPoint(float x,float y,float p){this.x=x;this.y=y;this.p=p;}}
 
     private int sampleColor(int x, int y) {
         x = Math.max(0, Math.min(canvasWidth() - 1, x));
