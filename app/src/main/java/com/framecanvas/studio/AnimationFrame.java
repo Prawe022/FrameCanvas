@@ -19,6 +19,7 @@ public final class AnimationFrame {
     private final int height;
     private Bitmap reference;
     private GifFrameSource gifSource;
+    private boolean referenceVisible = true;
     private Bitmap preview;
     private File referenceCache;
     private boolean referenceDirty;
@@ -36,6 +37,8 @@ public final class AnimationFrame {
     public FrameLayer currentLayer() { return layers.get(selectedLayer); }
     public boolean hasReference() { return gifSource != null || reference != null || (referenceCache != null && referenceCache.isFile()); }
     public GifFrameSource gifSource() { return gifSource; }
+    public boolean isReferenceVisible() { return referenceVisible; }
+    public synchronized void setReferenceVisible(boolean visible) { if(referenceVisible==visible)return;referenceVisible=visible;invalidatePreview(); }
 
     public synchronized Bitmap referenceBitmap() {
         if (reference == null) reference = gifSource != null ? gifSource.render(width, height) : FrameDiskCache.read(referenceCache, width, height);
@@ -65,9 +68,9 @@ public final class AnimationFrame {
         if (preview == null) {
             boolean drawingEmpty = true;
             for (FrameLayer layer : layers) if (layer.hasPixels()) { drawingEmpty = false; break; }
-            if (gifSource != null && drawingEmpty) {
+            if (referenceVisible && gifSource != null && drawingEmpty) {
                 preview = gifSource.renderPreview(106,82);
-            } else if (!hasReference()) {
+            } else if (!referenceVisible || !hasReference()) {
                 Bitmap small=Bitmap.createBitmap(106,82,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(small);canvas.drawColor(Color.WHITE);
                 Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
                 for(FrameLayer layer:layers){if(!layer.visible||!layer.hasPixels())continue;Bitmap thumb=layer.safeThumbnailBitmap(106,82);paint.setAlpha(layer.opacity);canvas.drawBitmap(thumb,0,0,paint);thumb.recycle();}
@@ -92,6 +95,7 @@ public final class AnimationFrame {
         copy.layers.get(0).recycle(); copy.layers.clear();
         copy.referenceCache = FrameDiskCache.copy(referenceCache);
         copy.gifSource = gifSource == null ? null : gifSource.copy();
+        copy.referenceVisible = referenceVisible;
         if (preview != null) copy.preview = preview.copy(Bitmap.Config.RGB_565, false);
         for (FrameLayer layer : layers) copy.layers.add(layer.copy());
         copy.selectedLayer = Math.min(selectedLayer, copy.layers.size() - 1);
@@ -158,7 +162,7 @@ public final class AnimationFrame {
     public Bitmap composite(int backgroundColor) {
         Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888); Canvas canvas = new Canvas(out);
         canvas.drawColor(backgroundColor); Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        Bitmap ref = referenceBitmap(); if (ref != null) canvas.drawBitmap(ref, 0, 0, paint); drawLayers(canvas, paint); return out;
+        Bitmap ref = referenceVisible ? referenceBitmap() : null; if (ref != null) canvas.drawBitmap(ref, 0, 0, paint); drawLayers(canvas, paint); return out;
     }
     public Bitmap transparentComposite() {
         Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888); drawLayers(new Canvas(out), new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG)); return out;

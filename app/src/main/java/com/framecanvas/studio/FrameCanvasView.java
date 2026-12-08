@@ -388,7 +388,7 @@ public final class FrameCanvasView extends View {
         canvas.concat(canvasToView);
         drawCanvasBackdrop(canvas);
         canvas.clipRect(0, 0, canvasWidth(), canvasHeight());
-        Bitmap reference = current.referenceBitmap();
+        Bitmap reference = current.isReferenceVisible() ? current.referenceBitmap() : null;
         if (reference != null) {
             bitmapPaint.setAlpha(referenceAlpha);
             canvas.drawBitmap(reference, 0, 0, bitmapPaint);
