@@ -2,6 +2,7 @@ package com.framecanvas.studio;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
@@ -12,6 +13,7 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.DashPathEffect;
 import android.util.AttributeSet;
@@ -37,6 +39,7 @@ public final class FrameCanvasView extends View {
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint checkerPaint = new Paint();
+    private BitmapShader checkerShader;
     private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final StampBrushEngine brushEngine = new StampBrushEngine();
@@ -436,18 +439,11 @@ public final class FrameCanvasView extends View {
     private void drawCanvasBackdrop(Canvas canvas) {
         framePaint.setStyle(Paint.Style.FILL);
         framePaint.setColor(Color.WHITE);
-        framePaint.setShadowLayer(22f / Math.max(0.25f, userScale), 0f, 8f / Math.max(0.25f, userScale), Color.argb(150, 0, 0, 0));
+        if(!drawing) framePaint.setShadowLayer(22f / Math.max(0.25f, userScale), 0f, 8f / Math.max(0.25f, userScale), Color.argb(150, 0, 0, 0));
         canvas.drawRect(0, 0, canvasWidth(), canvasHeight(), framePaint);
         framePaint.clearShadowLayer();
-        int cell = 32;
-        checkerPaint.setStyle(Paint.Style.FILL);
-        for (int y = 0; y < canvasHeight(); y += cell) {
-            for (int x = 0; x < canvasWidth(); x += cell) {
-                checkerPaint.setColor((((x / cell) + (y / cell)) & 1) == 0
-                        ? Color.rgb(250, 250, 252) : Color.rgb(237, 238, 242));
-                canvas.drawRect(x, y, Math.min(x + cell, canvasWidth()), Math.min(y + cell, canvasHeight()), checkerPaint);
-            }
-        }
+        if(checkerShader==null){Bitmap tile=Bitmap.createBitmap(64,64,Bitmap.Config.RGB_565);Canvas tc=new Canvas(tile);Paint tp=new Paint();tp.setColor(Color.rgb(250,250,252));tc.drawRect(0,0,64,64,tp);tp.setColor(Color.rgb(237,238,242));tc.drawRect(32,0,64,32,tp);tc.drawRect(0,32,32,64,tp);checkerShader=new BitmapShader(tile,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT);}
+        checkerPaint.setStyle(Paint.Style.FILL);checkerPaint.setShader(checkerShader);canvas.drawRect(0,0,canvasWidth(),canvasHeight(),checkerPaint);checkerPaint.setShader(null);
         framePaint.setStyle(Paint.Style.STROKE);
         framePaint.setStrokeWidth(2f / Math.max(0.25f, userScale));
         framePaint.setColor(Color.argb(180, 255, 255, 255));
