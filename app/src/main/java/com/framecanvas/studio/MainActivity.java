@@ -89,6 +89,7 @@ public final class MainActivity extends Activity {
     private boolean timelineCollapsed;
     private LinearLayout draggingTimelineItem;
     private float timelineDragLastX;
+    private float timelinePendingRawX;
     private boolean syncingTimelineScroll;
     private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService layerThumbnailExecutor = Executors.newSingleThreadExecutor();
@@ -194,7 +195,7 @@ public final class MainActivity extends Activity {
         crashLogFile=new File(getFilesDir(),"last_crash.txt");
         Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
-            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.7");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
+            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.8");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
             if(previous!=null)previous.uncaughtException(thread,error);
         });
     }
@@ -755,6 +756,7 @@ public final class MainActivity extends Activity {
         });
         }
         addSlider(panel, "大小", 200, Math.max(0,Math.min(200,Math.round(b.size))), p -> { b.size = p; if (b.type == BrushSettings.Type.ERASER) ActiveBrushState.get().eraserSize = b.size; else ActiveBrushState.get().size = b.size; }, p -> p + " px");
+        addFineBrushSizeButtons(panel,b);
         addSlider(panel, "透明度", 100, Math.round(b.opacity * 100), p -> b.opacity = p / 100f, p -> p + "%");
         Button expand = panelButton("展开高级画笔参数");setButtonIcon(expand,StudioIconDrawable.Icon.CHEVRON,StudioDesign.ButtonKind.SECONDARY,15,false); panel.addView(expand);
         Button resetBrush = panelButton("重置当前画笔参数");
@@ -907,6 +909,7 @@ public final class MainActivity extends Activity {
         timelineScrollBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}public void onProgressChanged(SeekBar b,int progress,boolean fromUser){if(fromUser&&timelineScroll!=null){syncingTimelineScroll=true;timelineScroll.scrollTo(progress,0);syncingTimelineScroll=false;}}});
         LinearLayout.LayoutParams scrubParams=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(24));scrubParams.setMargins(dp(12),0,dp(12),0);timelineArea.addView(timelineScrollBar,scrubParams);
         timelineScroll = new HorizontalScrollView(this);
+        timelineScroll.setOnTouchListener((v,event)->{if(draggingTimelineItem==null)return false;if(event.getActionMasked()==MotionEvent.ACTION_MOVE){moveDraggedTimelineFrame(event.getRawX(),draggingTimelineItem);return true;}if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL){finishTimelineFrameDrag(draggingTimelineItem);return true;}return true;});
         timelineScroll.setFillViewport(true);
         timelineScroll.setLayerType(View.LAYER_TYPE_HARDWARE,null);
         timelineScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -1019,14 +1022,19 @@ public final class MainActivity extends Activity {
 
     private void bindTimelineItemActions(LinearLayout item){
         item.setOnClickListener(v->{if(draggingTimelineItem==null)selectTimelineItem(item);});
-        item.setOnLongClickListener(v->{selectTimelineItem(item);draggingTimelineItem=item;timelineDragLastX=item.getWidth()/2f;item.setAlpha(.62f);toast("左右拖动可移动此帧");return true;});
+        item.setOnLongClickListener(v->{selectTimelineItem(item);draggingTimelineItem=item;timelineDragLastX=timelinePendingRawX;requestTimelineDragInterception(item,true);item.setAlpha(.62f);toast("左右拖动可移动此帧");return true;});
         item.setOnTouchListener((v,event)->{
+            if(event.getActionMasked()==MotionEvent.ACTION_DOWN)timelinePendingRawX=event.getRawX();
             if(draggingTimelineItem!=item)return false;
-            if(event.getActionMasked()==MotionEvent.ACTION_MOVE){float delta=event.getX()-timelineDragLastX;float step=Math.max(dp(32),item.getWidth()*.42f);if(Math.abs(delta)>=step){int direction=delta>0?1:-1;if(canvasView.moveCurrentFrame(direction)){timelineDragLastX+=direction*step;thumbnailGeneration++;refreshTimeline();keepCurrentFrameVisible(false);scheduleAutosave();}else timelineDragLastX=event.getX();}return true;}
-            if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL){item.setAlpha(1f);draggingTimelineItem=null;return true;}
+            if(event.getActionMasked()==MotionEvent.ACTION_MOVE){moveDraggedTimelineFrame(event.getRawX(),item);return true;}
+            if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL){finishTimelineFrameDrag(item);return true;}
             return true;
         });
     }
+
+    private void requestTimelineDragInterception(View child,boolean disallow){for(ViewParent p=child.getParent();p!=null;p=p.getParent())p.requestDisallowInterceptTouchEvent(disallow);}
+    private void moveDraggedTimelineFrame(float rawX,View item){float step=Math.max(dp(32),item.getWidth()*.42f),delta=rawX-timelineDragLastX;if(Math.abs(delta)<step)return;int direction=delta>0?1:-1;if(canvasView.moveCurrentFrame(direction)){timelineDragLastX+=direction*step;thumbnailGeneration++;refreshTimeline();keepCurrentFrameVisible(false);scheduleAutosave();}else timelineDragLastX=rawX;}
+    private void finishTimelineFrameDrag(View item){item.setAlpha(1f);requestTimelineDragInterception(item,false);draggingTimelineItem=null;}
 
     private void strokeUndo() {
         if (!canvasView.undo()) toast("当前图层没有可撤销的笔画");
@@ -1954,6 +1962,13 @@ public final class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar seekBar) { canvasView.saveBrushSettings(); }
         });
         panel.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
+    }
+
+    private void addFineBrushSizeButtons(LinearLayout panel,BrushSettings brush){
+        TextView label=text("0–15 px 精确选择",12,MUTED);label.setPadding(0,dp(4),0,0);panel.addView(label,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(28)));
+        GridLayout grid=new GridLayout(this);grid.setColumnCount(4);
+        for(int value=0;value<=15;value++){final int size=value;Button button=miniButton(String.valueOf(size));StudioDesign.styleButton(button,StudioDesign.ButtonKind.TERTIARY,Math.round(brush.size)==size);button.setOnClickListener(v->{brush.size=size;if(brush.type==BrushSettings.Type.ERASER)ActiveBrushState.get().eraserSize=size;else ActiveBrushState.get().size=size;canvasView.saveBrushSettings();if(brushPreview!=null)brushPreview.invalidate();});GridLayout.LayoutParams p=new GridLayout.LayoutParams();p.width=dp(62);p.height=dp(32);p.setMargins(dp(2),dp(2),dp(2),dp(2));grid.addView(button,p);}
+        panel.addView(grid);
     }
 
     private Button toolbarButton(String label) {
