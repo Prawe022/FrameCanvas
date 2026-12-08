@@ -52,6 +52,7 @@ public final class Mp4Encoder {
                 }
                 if (prepared != composite) prepared.recycle();
                 composite.recycle();
+                frame.cacheAndRelease();
             }
             queue(codec, state, new byte[0], frameIndex * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             drain(state, true);

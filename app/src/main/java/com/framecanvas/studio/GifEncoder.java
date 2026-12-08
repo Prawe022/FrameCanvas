@@ -7,12 +7,14 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
- * Small, dependency-free GIF89a encoder using a fixed 3-3-2 RGB palette.
- * It favors predictable memory use over photographic color accuracy.
+ * Dependency-free GIF89a encoder with an adaptive palette for every frame.
  */
 public final class GifEncoder implements AutoCloseable {
     private final OutputStream out;
@@ -39,10 +41,11 @@ public final class GifEncoder implements AutoCloseable {
             throw new IllegalArgumentException("All GIF frames must have the same size");
         }
 
+        Palette frame = quantize(bitmap);
         writeGraphicControlExtension(Math.max(2, Math.round(delayMs / 10f)));
         writeImageDescriptor();
-        byte[] indexed = quantize(bitmap);
-        byte[] compressed = lzwCompress(indexed);
+        out.write(frame.colors);
+        byte[] compressed = lzwCompress(frame.indexes);
         out.write(8); // LZW minimum code size
         int offset = 0;
         while (offset < compressed.length) {
@@ -95,21 +98,127 @@ public final class GifEncoder implements AutoCloseable {
         writeShort(0);
         writeShort(width);
         writeShort(height);
-        out.write(0); // use global color table, no interlace
+        out.write(0x87); // adaptive 256-color local table, no interlace
     }
 
-    private byte[] quantize(Bitmap bitmap) {
+    private Palette quantize(Bitmap bitmap) {
         int[] pixels = new int[width * height];
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-        byte[] result = new byte[pixels.length];
-        for (int i = 0; i < pixels.length; i++) {
-            int color = pixels[i];
-            int r = Color.red(color) >> 5;
-            int g = Color.green(color) >> 5;
-            int b = Color.blue(color) >> 6;
-            result[i] = (byte) ((r << 5) | (g << 2) | b);
+        int[] histogram = new int[32768];
+        for (int color : pixels) histogram[bin(color)]++;
+        int uniqueCount = 0;
+        for (int count : histogram) if (count != 0) uniqueCount++;
+        int[] unique = new int[uniqueCount];
+        for (int i = 0, p = 0; i < histogram.length; i++) if (histogram[i] != 0) unique[p++] = i;
+
+        List<ColorBox> boxes = new ArrayList<>();
+        boxes.add(new ColorBox(unique, 0, unique.length, histogram));
+        while (boxes.size() < 256) {
+            int best = -1;
+            long score = -1;
+            for (int i = 0; i < boxes.size(); i++) {
+                ColorBox box = boxes.get(i);
+                if (box.end - box.start < 2) continue;
+                long value = (long) box.count * Math.max(box.rangeR, Math.max(box.rangeG, box.rangeB));
+                if (value > score) { score = value; best = i; }
+            }
+            if (best < 0) break;
+            ColorBox box = boxes.remove(best);
+            int channel = box.rangeR >= box.rangeG && box.rangeR >= box.rangeB ? 0 : box.rangeG >= box.rangeB ? 1 : 2;
+            sortBins(unique, box.start, box.end - 1, channel);
+            int half = box.count / 2, sum = 0, split = box.start + 1;
+            for (int i = box.start; i < box.end - 1; i++) {
+                sum += histogram[unique[i]];
+                if (sum >= half) { split = i + 1; break; }
+            }
+            boxes.add(new ColorBox(unique, box.start, split, histogram));
+            boxes.add(new ColorBox(unique, split, box.end, histogram));
         }
-        return result;
+
+        byte[] colors = new byte[768];
+        int paletteSize = boxes.size();
+        int[] red = new int[paletteSize], green = new int[paletteSize], blue = new int[paletteSize];
+        for (int i = 0; i < paletteSize; i++) {
+            ColorBox box = boxes.get(i);
+            long r = 0, g = 0, b = 0, total = 0;
+            for (int p = box.start; p < box.end; p++) {
+                int key = unique[p], weight = histogram[key];
+                r += (long) (((key >> 10) & 31) * 255 / 31) * weight;
+                g += (long) (((key >> 5) & 31) * 255 / 31) * weight;
+                b += (long) ((key & 31) * 255 / 31) * weight;
+                total += weight;
+            }
+            red[i] = (int) (r / Math.max(1, total));
+            green[i] = (int) (g / Math.max(1, total));
+            blue[i] = (int) (b / Math.max(1, total));
+            colors[i * 3] = (byte) red[i]; colors[i * 3 + 1] = (byte) green[i]; colors[i * 3 + 2] = (byte) blue[i];
+        }
+        for (int i = paletteSize; i < 256; i++) {
+            colors[i * 3] = colors[(paletteSize - 1) * 3];
+            colors[i * 3 + 1] = colors[(paletteSize - 1) * 3 + 1];
+            colors[i * 3 + 2] = colors[(paletteSize - 1) * 3 + 2];
+        }
+
+        int[] cache = new int[32768];
+        Arrays.fill(cache, -1);
+        byte[] indexes = new byte[pixels.length];
+        for (int i = 0; i < pixels.length; i++) {
+            int key = bin(pixels[i]);
+            int index = cache[key];
+            if (index < 0) {
+                int pr = Color.red(pixels[i]), pg = Color.green(pixels[i]), pb = Color.blue(pixels[i]);
+                int best = 0, distance = Integer.MAX_VALUE;
+                for (int p = 0; p < paletteSize; p++) {
+                    int dr = pr - red[p], dg = pg - green[p], db = pb - blue[p];
+                    int candidate = dr * dr + dg * dg + db * db;
+                    if (candidate < distance) { distance = candidate; best = p; }
+                }
+                cache[key] = index = best;
+            }
+            indexes[i] = (byte) index;
+        }
+        return new Palette(colors, indexes);
+    }
+
+    private static int bin(int color) {
+        return ((Color.red(color) >> 3) << 10) | ((Color.green(color) >> 3) << 5) | (Color.blue(color) >> 3);
+    }
+
+    private static void sortBins(int[] values, int low, int high, int channel) {
+        int i = low, j = high;
+        int pivot = component(values[(low + high) >>> 1], channel);
+        while (i <= j) {
+            while (component(values[i], channel) < pivot) i++;
+            while (component(values[j], channel) > pivot) j--;
+            if (i <= j) { int value = values[i]; values[i++] = values[j]; values[j--] = value; }
+        }
+        if (low < j) sortBins(values, low, j, channel);
+        if (i < high) sortBins(values, i, high, channel);
+    }
+
+    private static int component(int bin, int channel) {
+        return channel == 0 ? (bin >> 10) & 31 : channel == 1 ? (bin >> 5) & 31 : bin & 31;
+    }
+
+    private static final class ColorBox {
+        final int start, end, count, rangeR, rangeG, rangeB;
+        ColorBox(int[] values, int start, int end, int[] histogram) {
+            this.start = start; this.end = end;
+            int minR = 31, minG = 31, minB = 31, maxR = 0, maxG = 0, maxB = 0, total = 0;
+            for (int i = start; i < end; i++) {
+                int value = values[i], r = (value >> 10) & 31, g = (value >> 5) & 31, b = value & 31;
+                minR = Math.min(minR, r); maxR = Math.max(maxR, r);
+                minG = Math.min(minG, g); maxG = Math.max(maxG, g);
+                minB = Math.min(minB, b); maxB = Math.max(maxB, b);
+                total += histogram[value];
+            }
+            count = total; rangeR = maxR - minR; rangeG = maxG - minG; rangeB = maxB - minB;
+        }
+    }
+
+    private static final class Palette {
+        final byte[] colors, indexes;
+        Palette(byte[] colors, byte[] indexes) { this.colors = colors; this.indexes = indexes; }
     }
 
     private static byte[] lzwCompress(byte[] data) throws IOException {

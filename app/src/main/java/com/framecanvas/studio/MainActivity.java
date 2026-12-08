@@ -2,27 +2,30 @@ package com.framecanvas.studio;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Movie;
+import android.graphics.Paint;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.database.Cursor;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -31,6 +34,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -46,11 +50,17 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
+    private static boolean processWorkspaceActive;
     private static final int REQUEST_IMPORT_GIF = 41;
     private static final int REQUEST_EXPORT_GIF = 42;
     private static final int REQUEST_IMPORT_VIDEO = 43;
@@ -58,6 +68,7 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_SAVE_PROJECT = 45;
     private static final int REQUEST_EXPORT_MP4 = 46;
     private static final int REQUEST_IMPORT_BRUSH = 47;
+    private static final int REQUEST_INSERT_IMAGE = 48;
     private static final int PANEL_BG = Color.rgb(24, 27, 36);
     private static final int PANEL_2 = Color.rgb(35, 39, 51);
     private static final int TEXT = Color.rgb(239, 240, 246);
@@ -66,6 +77,8 @@ public final class MainActivity extends Activity {
 
     private FrameCanvasView canvasView;
     private LinearLayout timelineStrip;
+    private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
+    private volatile int thumbnailGeneration;
     private LinearLayout layerList;
     private final List<LinearLayout> timelineItems = new ArrayList<>();
     private TextView frameStatus;
@@ -77,12 +90,25 @@ public final class MainActivity extends Activity {
     private Button toolBrushButton;
     private Button toolEraserButton;
     private Button toolPickerButton;
+    private Button toolFillButton, toolShapeButton, toolSelectButton, toolTextButton, toolGuideButton, toolPenButton;
+    private Button fingerModeButton;
     private FrameLayout inspectorContent;
+    private View inspectorView;
+    private View layerInspectorView;
+    private Button inspectorToggle;
     private final List<View> inspectorPages = new ArrayList<>();
     private ColorWheelView colorWheel;
     private TextView brushPresetLabel;
     private BrushPreviewView brushPreview;
+    private GridLayout colorHistoryGrid;
+    private final List<Integer> recentColors = new ArrayList<>();
+    private LinearLayout progressPanel;
+    private ProgressBar importProgress;
+    private TextView importProgressLabel;
     private int fps = 12;
+    private int textColor = Color.rgb(35,35,42), textStyle;
+    private float textSize = 64f, textAngle, textOpacity = 1f, textLetterSpacing, textLineSpacing = 1.2f;
+    private String textFont = "无衬线";
     private int loopStart;
     private int loopEnd;
     private boolean playing;
@@ -91,6 +117,13 @@ public final class MainActivity extends Activity {
     private final Handler playbackHandler = new Handler(Looper.getMainLooper());
     private final Handler autosaveHandler = new Handler(Looper.getMainLooper());
     private File autosaveFile;
+    private File currentManagedProject;
+    private String currentProjectName;
+    private boolean projectLibraryImportPending;
+    private String pendingManagedImportName;
+    private String lastProjectUri;
+    private final Deque<ProjectSnapshot> globalUndo = new ArrayDeque<>();
+    private final Deque<ProjectSnapshot> globalRedo = new ArrayDeque<>();
 
     private final Runnable playbackTick = new Runnable() {
         @Override public void run() {
@@ -110,31 +143,45 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(PANEL_BG);
         getWindow().setNavigationBarColor(PANEL_BG);
         autosaveFile = new File(getFilesDir(), "autosave.framecanvas");
+        lastProjectUri = getSharedPreferences("ui_state", MODE_PRIVATE).getString("last_project_uri", null);
+        loadRecentColors();
         buildInterface();
         loopEnd = canvasView.frames().size() - 1;
         refreshTimeline();
-        restoreAutosave();
+        if(!processWorkspaceActive){processWorkspaceActive=true;showProjectBrowser();}else restoreAutosave();
     }
 
     @Override protected void onPause() {
         super.onPause();
+        canvasView.saveBrushSettings();
         stopPlayback();
         autosaveHandler.removeCallbacks(autosaveRunnable);
         performAutosave();
+    }
+
+    @Override protected void onDestroy() {
+        thumbnailGeneration++; thumbnailExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     private void buildInterface() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(PANEL_BG);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(0, insets.getSystemWindowInsetTop() + dp(6), 0, insets.getSystemWindowInsetBottom());
+            return insets;
+        });
         setContentView(root);
         root.addView(buildTopBar(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+        root.addView(buildProgressPanel());
 
         LinearLayout workspace = new LinearLayout(this);
         workspace.setOrientation(LinearLayout.HORIZONTAL);
         canvasView = new FrameCanvasView(this);
         canvasView.setListener(new FrameCanvasView.Listener() {
             @Override public void onStrokeFinished() {
+                if (canvasView.brush().type != BrushSettings.Type.ERASER) recordColor(canvasView.brush().color);
                 refreshCurrentThumbnail();
                 scheduleAutosave();
             }
@@ -143,21 +190,52 @@ public final class MainActivity extends Activity {
                 refreshCurrentThumbnail();
             }
             @Override public void onColorSampled(int color, boolean finished) {
-                setBrushColor(color);
+                setBrushColor(color, finished);
                 if (finished) {
                     canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);
-                    if (canvasView.brush().type == BrushSettings.Type.ERASER) canvasView.brush().type = BrushSettings.Type.INKING;
+                    canvasView.selectDrawingBrush();
+                    rebuildBrushInspector();
                     updateToolSelection();
-                    showInspectorPage(2);
+                    showInspectorPage(0);
                 }
             }
+            @Override public void onTextRequested(float x, float y) { if(canvasView.hasActiveText()){canvasView.finishActiveText();resetTextDefaults();showTextPanel();}showTextInsertDialog(x, y); }
         });
         workspace.addView(buildToolRail(), new LinearLayout.LayoutParams(dp(66), ViewGroup.LayoutParams.MATCH_PARENT));
         workspace.addView(canvasView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        workspace.addView(buildInspector(), new LinearLayout.LayoutParams(dp(294), ViewGroup.LayoutParams.MATCH_PARENT));
+        inspectorToggle = miniButton("▶");
+        inspectorToggle.setOnClickListener(v -> toggleInspector());
+        workspace.addView(inspectorToggle, new LinearLayout.LayoutParams(dp(30), ViewGroup.LayoutParams.MATCH_PARENT));
+        inspectorView = buildInspector();
+        workspace.addView(inspectorView, new LinearLayout.LayoutParams(dp(294), ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(workspace, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(buildTimeline(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(154)));
     }
+
+    private void toggleInspector() {
+        boolean collapse = inspectorView.getVisibility() == View.VISIBLE;
+        inspectorView.setVisibility(collapse ? View.GONE : View.VISIBLE);
+        inspectorToggle.setText(collapse ? "◀" : "▶");
+    }
+
+    private View buildProgressPanel() {
+        progressPanel = new LinearLayout(this); progressPanel.setOrientation(LinearLayout.VERTICAL);
+        progressPanel.setPadding(dp(14), dp(4), dp(14), dp(6)); progressPanel.setBackgroundColor(PANEL_2);
+        importProgressLabel = text("正在导入…", 12, TEXT); progressPanel.addView(importProgressLabel);
+        importProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        importProgress.setMax(100); progressPanel.addView(importProgress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(12)));
+        progressPanel.setVisibility(View.GONE); return progressPanel;
+    }
+
+    private void showImportProgress(String label, int value) {
+        progressPanel.setVisibility(View.VISIBLE); importProgressLabel.setText(label); importProgress.setProgress(value);
+    }
+
+    private void updateImportProgress(String label, int value) {
+        runOnUiThread(() -> showImportProgress(label + "  " + value + "%", value));
+    }
+
+    private void hideImportProgress() { if (progressPanel != null) progressPanel.setVisibility(View.GONE); }
 
     private View buildTopBar() {
         LinearLayout bar = new LinearLayout(this);
@@ -172,16 +250,30 @@ public final class MainActivity extends Activity {
         Button file = toolbarButton("文件");
         file.setOnClickListener(this::showFileMenu);
         commands.addView(file);
+        addTopCommand(commands, "保存项目", v -> saveManagedProjectCommand());
+        addTopCommand(commands, "复制到下帧", v -> copyDrawingToNext());
+        addTopCommand(commands, "最后绘制帧", v -> {
+            if (canvasView.goToLastDrawnFrame()) { refreshTimeline(); canvasView.invalidate(); }
+            else toast("还没有绘制记录");
+        });
+        addTopCommand(commands, "复位视图", v -> canvasView.resetTransform());
         playButton = toolbarButton("播放");
         playButton.setOnClickListener(v -> togglePlayback());
         commands.addView(playButton);
-        addTopCommand(commands, "撤销", v -> { canvasView.undo(); refreshLayers(); scheduleAutosave(); });
-        addTopCommand(commands, "重做", v -> { canvasView.redo(); refreshLayers(); scheduleAutosave(); });
-        addTopCommand(commands, "复位视图", v -> canvasView.resetTransform());
-        bar.addView(commands);
+        addTopCommand(commands, "↶", v -> strokeUndo());
+        addTopCommand(commands, "↷", v -> strokeRedo());
+        fingerModeButton = toolbarButton("手绘:开");
+        fingerModeButton.setOnClickListener(v -> {
+            boolean allowed = !canvasView.isFingerDrawingAllowed(); canvasView.setAllowFingerDrawing(allowed);
+            fingerModeButton.setText(allowed ? "手绘:开" : "手绘:关");
+        });
+        commands.addView(fingerModeButton);
+        addTopCommand(commands, "洋葱皮", v -> showOnionSettings());
+        HorizontalScrollView commandScroll = new HorizontalScrollView(this); commandScroll.setHorizontalScrollBarEnabled(false); commandScroll.addView(commands);
+        bar.addView(commandScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         frameStatus = text("第 1 / 1 帧", 13, MUTED);
         frameStatus.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        bar.addView(frameStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        bar.addView(frameStatus, new LinearLayout.LayoutParams(dp(205), ViewGroup.LayoutParams.MATCH_PARENT));
         return bar;
     }
 
@@ -217,6 +309,16 @@ public final class MainActivity extends Activity {
         parent.addView(button);
     }
 
+    private void showOnionSettings() {
+        LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(18), dp(8), dp(18), dp(8));
+        ToggleButton enabled = new ToggleButton(this); enabled.setTextOn("洋葱皮：开启"); enabled.setTextOff("洋葱皮：关闭"); enabled.setChecked(canvasView.isOnionSkin()); enabled.setOnCheckedChangeListener((b, checked) -> canvasView.setOnionSkin(checked)); panel.addView(enabled);
+        addSlider(panel, "洋葱帧数", 5, 2, p -> canvasView.setOnionRange(p, p), p -> p + " 帧");
+        addSlider(panel, "洋葱皮透明度", 100, 35, p -> canvasView.setOnionAlpha(Math.round(p * 2.55f)), p -> p + "%");
+        addSlider(panel, "参考图透明度", 255, 255, canvasView::setReferenceAlpha, String::valueOf);
+        addSlider(panel, "默认帧率", 59, Math.max(0, fps - 1), p -> fps = p + 1, p -> (p + 1) + " FPS");
+        new AlertDialog.Builder(this).setTitle("洋葱皮与动画设置").setView(panel).setPositiveButton("完成", null).show();
+    }
+
     private View buildToolRail() {
         LinearLayout rail = new LinearLayout(this);
         rail.setOrientation(LinearLayout.VERTICAL);
@@ -226,32 +328,32 @@ public final class MainActivity extends Activity {
         toolBrushButton = railButton("画笔");
         toolBrushButton.setOnClickListener(v -> {
             canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);
-            if (canvasView.brush().type == BrushSettings.Type.ERASER) canvasView.brush().type = BrushSettings.Type.INKING;
-            updateToolSelection(); showInspectorPage(0);
+            canvasView.selectDrawingBrush();
+            rebuildBrushInspector(); updateToolSelection(); showInspectorPage(0);
         });
         toolEraserButton = railButton("橡皮");
         toolEraserButton.setOnClickListener(v -> {
             canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);
-            canvasView.brush().type = BrushSettings.Type.ERASER;
-            updateToolSelection(); showInspectorPage(0);
+            canvasView.selectEraserBrush();
+            rebuildBrushInspector(); updateToolSelection(); showInspectorPage(0);
         });
         toolPickerButton = railButton("吸管");
         toolPickerButton.setOnClickListener(v -> {
             canvasView.setToolMode(FrameCanvasView.ToolMode.EYEDROPPER);
-            updateToolSelection();
+            updateToolSelection(); showInspectorPage(1);
         });
-        Button color = railButton("颜色");
-        color.setOnClickListener(v -> showInspectorPage(2));
-        Button layers = railButton("图层");
-        layers.setOnClickListener(v -> showInspectorPage(1));
-        Button undo = railButton("撤销");
-        undo.setOnClickListener(v -> { canvasView.undo(); scheduleAutosave(); });
-        Button redo = railButton("重做");
-        redo.setOnClickListener(v -> { canvasView.redo(); scheduleAutosave(); });
+        toolFillButton = railButton("填充"); toolFillButton.setOnClickListener(v -> showFillPanel());
+        toolShapeButton = railButton("形状"); toolShapeButton.setOnClickListener(v -> showShapePanel());
+        toolSelectButton = railButton("选区"); toolSelectButton.setOnClickListener(v -> showSelectionPanel());
+        toolTextButton = railButton("文字"); toolTextButton.setOnClickListener(v -> showTextPanel());
+        toolGuideButton = railButton("辅助线"); toolGuideButton.setOnClickListener(v -> showGridPanel());
+        toolPenButton = railButton("钢笔"); toolPenButton.setOnClickListener(v -> showPenPanel());
+        Button insertImage = railButton("插图"); insertImage.setOnClickListener(v -> openImagePicker());
         rail.addView(toolBrushButton); rail.addView(toolEraserButton); rail.addView(toolPickerButton);
-        rail.addView(color); rail.addView(layers); rail.addView(undo); rail.addView(redo);
+        rail.addView(toolFillButton); rail.addView(toolShapeButton); rail.addView(toolSelectButton);
+        rail.addView(toolTextButton); rail.addView(toolPenButton); rail.addView(toolGuideButton); rail.addView(insertImage);
         updateToolSelection();
-        return rail;
+        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setVerticalScrollBarEnabled(false); scroll.addView(rail); return scroll;
     }
 
     private Button railButton(String label) {
@@ -261,8 +363,8 @@ public final class MainActivity extends Activity {
         button.setTextColor(TEXT);
         button.setAllCaps(false);
         button.setPadding(0, 0, 0, 0);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(54), dp(48));
-        params.setMargins(0, 0, 0, dp(6));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(54), dp(42));
+        params.setMargins(0, 0, 0, dp(3));
         button.setLayoutParams(params);
         button.setBackground(makeRounded(Color.rgb(43, 47, 60), 12));
         return button;
@@ -271,33 +373,176 @@ public final class MainActivity extends Activity {
     private void updateToolSelection() {
         if (toolBrushButton == null) return;
         boolean picker = canvasView.toolMode() == FrameCanvasView.ToolMode.EYEDROPPER;
-        boolean eraser = !picker && canvasView.brush().type == BrushSettings.Type.ERASER;
-        toolBrushButton.setBackground(makeRounded(!picker && !eraser ? ACCENT : Color.rgb(43, 47, 60), 12));
+        boolean brushMode = canvasView.toolMode() == FrameCanvasView.ToolMode.BRUSH;
+        boolean eraser = brushMode && canvasView.brush().type == BrushSettings.Type.ERASER;
+        toolBrushButton.setBackground(makeRounded(brushMode && !eraser ? ACCENT : Color.rgb(43, 47, 60), 12));
         toolEraserButton.setBackground(makeRounded(eraser ? ACCENT : Color.rgb(43, 47, 60), 12));
         toolPickerButton.setBackground(makeRounded(picker ? ACCENT : Color.rgb(43, 47, 60), 12));
+        setToolHighlight(toolFillButton, FrameCanvasView.ToolMode.FILL); setToolHighlight(toolShapeButton, FrameCanvasView.ToolMode.SHAPE);
+        setToolHighlight(toolSelectButton, FrameCanvasView.ToolMode.SELECT);
+        setToolHighlight(toolTextButton, FrameCanvasView.ToolMode.TEXT); setToolHighlight(toolGuideButton, FrameCanvasView.ToolMode.GUIDE);
+        setToolHighlight(toolPenButton, FrameCanvasView.ToolMode.PEN);
+    }
+
+    private void activateTool(FrameCanvasView.ToolMode mode) { canvasView.setToolMode(mode); updateToolSelection(); }
+    private void setToolHighlight(Button button, FrameCanvasView.ToolMode mode) {
+        if (button != null) button.setBackground(makeRounded(canvasView.toolMode() == mode ? ACCENT : Color.rgb(43, 47, 60), 12));
+    }
+
+    private void showShapeMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        String[] names = {"直线", "矩形", "椭圆", "三角形", "箭头"};
+        FrameCanvasView.ShapeType[] types = FrameCanvasView.ShapeType.values();
+        for (int i = 0; i < names.length; i++) menu.getMenu().add(0, i, i, names[i]);
+        menu.setOnMenuItemClickListener(item -> { canvasView.setShapeType(types[item.getItemId()]); activateTool(FrameCanvasView.ToolMode.SHAPE); return true; });
+        menu.show();
+    }
+
+    private void showGridMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        String[] names = {"关闭辅助线", "小网格", "大网格", "三分构图"};
+        FrameCanvasView.GridMode[] modes = FrameCanvasView.GridMode.values();
+        for (int i = 0; i < names.length; i++) menu.getMenu().add(0, i, i, names[i]);
+        menu.setOnMenuItemClickListener(item -> { canvasView.setGridMode(modes[item.getItemId()]); return true; }); menu.show();
+    }
+
+    private void showSelectionMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(0, 0, 0, "矩形选区"); menu.getMenu().add(0, 1, 1, "套索选区"); menu.getMenu().add(0, 2, 2, "手绘选区");
+        menu.getMenu().add(1, 10, 3, "标准变形"); menu.getMenu().add(1, 11, 4, "自由变形");
+        menu.getMenu().add(1, 12, 5, "扭曲"); menu.getMenu().add(1, 13, 6, "变形(16锚点)");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() < 3) canvasView.setSelectionType(FrameCanvasView.SelectionType.values()[item.getItemId()]);
+            else canvasView.setTransformMode(FrameCanvasView.TransformMode.values()[item.getItemId() - 10]);
+            activateTool(FrameCanvasView.ToolMode.SELECT); return true;
+        }); menu.show();
+    }
+
+    private void showPenMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(0, 0, 0, "绘制锚点/曲线"); menu.getMenu().add(0, 1, 1, "描边完成");
+        menu.getMenu().add(0, 2, 2, "填充完成"); menu.getMenu().add(0, 3, 3, "清除路径");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == 1) canvasView.finishPenPath(false);
+            else if (item.getItemId() == 2) canvasView.finishPenPath(true);
+            else if (item.getItemId() == 3) canvasView.clearPenPath();
+            else activateTool(FrameCanvasView.ToolMode.PEN); return true;
+        }); menu.show();
+    }
+
+    private LinearLayout toolPanel(String title) {
+        LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(dp(14), dp(10), dp(14), dp(12));
+        TextView heading = text(title, 17, TEXT); heading.setTypeface(heading.getTypeface(), 1); panel.addView(heading); return panel;
+    }
+
+    private void addToolChoice(LinearLayout panel, String label, View.OnClickListener action) {
+        Button button = panelButton(label); button.setOnClickListener(action); panel.addView(button);
+    }
+
+    private void showSimpleToolPanel(String title, String hint) {
+        LinearLayout panel = toolPanel(title); panel.addView(text(hint, 13, MUTED)); showToolView(panel);
+    }
+
+    private void showFillPanel() {
+        canvasView.setFillColor(ActiveBrushState.get().color); activateTool(FrameCanvasView.ToolMode.FILL);
+        LinearLayout panel = toolPanel("填充工具"); panel.addView(text("填充颜色", 13, MUTED));
+        ColorWheelView wheel = new ColorWheelView(this); wheel.setColor(canvasView.fillColor());
+        TextView preview = text(String.format(Locale.US,"#%06X",canvasView.fillColor()&0xffffff),13,contrastColor(canvasView.fillColor())); preview.setGravity(Gravity.CENTER); preview.setBackground(makeRounded(canvasView.fillColor(),9));
+        wheel.setListener((color, finished) -> { canvasView.setFillColor(color); preview.setText(String.format(Locale.US,"#%06X",color&0xffffff)); preview.setTextColor(contrastColor(color)); preview.setBackground(makeRounded(color,9)); });
+        panel.addView(wheel,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(158))); panel.addView(preview,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));
+        int[] colors={Color.BLACK,Color.WHITE,Color.RED,Color.rgb(255,174,52),Color.YELLOW,Color.GREEN,Color.BLUE,Color.rgb(121,89,240),Color.MAGENTA}; GridLayout swatches=new GridLayout(this); swatches.setColumnCount(5);
+        for(int color:colors){Button b=miniButton("");b.setTag(color);b.setOnClickListener(v->{canvasView.setFillColor(color);wheel.setColor(color);preview.setText(String.format(Locale.US,"#%06X",color&0xffffff));preview.setTextColor(contrastColor(color));preview.setBackground(makeRounded(color,9));markSelectedColor(swatches,color);});GridLayout.LayoutParams lp=new GridLayout.LayoutParams();lp.width=dp(42);lp.height=dp(42);lp.setMargins(dp(3),dp(3),dp(3),dp(3));swatches.addView(b,lp);} markSelectedColor(swatches,canvasView.fillColor()); panel.addView(swatches);
+        addSlider(panel,"填充透明度",100,Math.round(canvasView.fillOpacity()*100),p->canvasView.setFillOpacity(p/100f),p->p+"%"); panel.addView(text("点击闭合区域进行无缝填充",12,MUTED)); showToolView(panel);
+    }
+
+    private void showTextPanel() {
+        activateTool(FrameCanvasView.ToolMode.TEXT); ScrollView scroll=new ScrollView(this); LinearLayout panel=toolPanel("文字工具");scroll.addView(panel);
+        panel.addView(text("文字颜色",13,MUTED));ColorWheelView wheel=new ColorWheelView(this);wheel.setColor(textColor);wheel.setListener((color,finished)->{textColor=color;applyTextSettings();});panel.addView(wheel,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(142)));
+        Spinner fonts=new Spinner(this);String[] fontNames={"无衬线","衬线","等宽","手写"};fonts.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,fontNames));for(int i=0;i<fontNames.length;i++)if(fontNames[i].equals(textFont))fonts.setSelection(i);fonts.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{textFont=fontNames[p];applyTextSettings();}));panel.addView(fonts,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));
+        Spinner styles=new Spinner(this);String[] styleNames={"常规","粗体","斜体","粗斜体"};styles.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,styleNames));styles.setSelection(textStyle);styles.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{textStyle=p;applyTextSettings();}));panel.addView(styles,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));
+        addSlider(panel,"字号",495,Math.round(textSize)-5,p->{textSize=p+5f;applyTextSettings();},p->(p+5)+" px");addSlider(panel,"透明度",100,Math.round(textOpacity*100),p->{textOpacity=p/100f;applyTextSettings();},p->p+"%");
+        addSlider(panel,"旋转角度",360,Math.round(textAngle)+180,p->{textAngle=p-180f;applyTextSettings();},p->(p-180)+"°");addSlider(panel,"字间距",100,Math.round(textLetterSpacing*100),p->{textLetterSpacing=p/100f;applyTextSettings();},p->p+"%");addSlider(panel,"行间距",100,Math.round((textLineSpacing-1f)*100),p->{textLineSpacing=1f+p/100f;applyTextSettings();},p->(100+p)+"%");
+        Button deleteText=panelButton("删除当前文字");deleteText.setOnClickListener(v->{if(canvasView.deleteActiveText()){refreshCurrentThumbnail();scheduleAutosave();toast("文字已删除");}else toast("没有可删除的当前文字");});panel.addView(deleteText);
+        panel.addView(text("点击画布输入文字；完成后可拖动控制框移动。",12,MUTED));showToolView(scroll);
+    }
+
+    private void applyTextSettings(){if(canvasView!=null)canvasView.updateActiveText(textFont,textSize,textAngle,textStyle,textColor,textOpacity,textLetterSpacing,textLineSpacing);}
+    private void resetTextDefaults(){textColor=Color.rgb(35,35,42);textStyle=0;textSize=64f;textAngle=0f;textOpacity=1f;textLetterSpacing=0f;textLineSpacing=1.2f;textFont="无衬线";}
+
+    private void showShapePanel() {
+        ScrollView scroll=new ScrollView(this); LinearLayout panel = toolPanel("形状与独立参数"); scroll.addView(panel);
+        String[] names={"╱ 直线","□ 矩形","○ 椭圆","△ 三角形","→ 箭头"}; FrameCanvasView.ShapeType[] types=FrameCanvasView.ShapeType.values();
+        for(int i=0;i<types.length;i++){final FrameCanvasView.ShapeType type=types[i];Button choice=panelButton(names[i]);boolean selected=canvasView.shapeType()==type;choice.setSelected(selected);choice.setBackground(makeRounded(selected?ACCENT:Color.rgb(49,53,68),9));choice.setOnClickListener(v->{canvasView.setShapeType(type);activateTool(FrameCanvasView.ToolMode.SHAPE);showShapePanel();});panel.addView(choice);}
+        panel.addView(text("当前形状参数",14,MUTED)); ColorWheelView wheel=new ColorWheelView(this);wheel.setColor(canvasView.shapeColor());wheel.setListener((color,finished)->canvasView.setShapeColor(color));panel.addView(wheel,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(142)));
+        addSlider(panel,"线条粗细",200,Math.round(canvasView.shapeWidth())-1,p->canvasView.setShapeWidth(p+1),p->(p+1)+" px");
+        addSlider(panel,"透明度",100,Math.round(canvasView.shapeOpacity()*100),p->canvasView.setShapeOpacity(p/100f),p->p+"%");
+        if(canvasView.shapeType()!=FrameCanvasView.ShapeType.ARROW){ToggleButton dashed=new ToggleButton(this);dashed.setTextOn("线条：虚线");dashed.setTextOff("线条：实线");dashed.setChecked(canvasView.shapeDashed());dashed.setOnCheckedChangeListener((b,checked)->canvasView.setShapeDashed(checked));panel.addView(dashed,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));}
+        if(canvasView.shapeType()==FrameCanvasView.ShapeType.RECTANGLE)addSlider(panel,"圆角半径",200,Math.round(canvasView.shapeCornerRadius()),canvasView::setCornerRadius,p->p+" px");
+        if(canvasView.shapeType()==FrameCanvasView.ShapeType.ARROW){panel.addView(text("箭头样式",13,MUTED));String[] arrows={"→ 单向箭头","↔ 双向箭头","➤ 实心箭头","» 连续箭头"};for(int i=0;i<arrows.length;i++){final int style=i;Button b=panelButton(arrows[i]);b.setBackground(makeRounded(canvasView.arrowStyle()==i?ACCENT:Color.rgb(49,53,68),9));b.setOnClickListener(v->{canvasView.setArrowStyle(style);showShapePanel();});panel.addView(b);}}
+        showToolView(scroll); activateTool(FrameCanvasView.ToolMode.SHAPE);
+    }
+
+    private void showGridPanel() {
+        activateTool(FrameCanvasView.ToolMode.GUIDE);LinearLayout panel = toolPanel("辅助线实例"); String[] names = {"关闭辅助线", "▦ 小网格", "▦ 大网格", "# 三分构图"}; FrameCanvasView.GridMode[] modes = FrameCanvasView.GridMode.values();
+        for (int i = 0; i < names.length; i++) { final int index = i;Button choice=panelButton(names[i]);boolean selected=canvasView.gridMode()==modes[i];choice.setSelected(selected);choice.setBackground(makeRounded(selected?ACCENT:Color.rgb(49,53,68),9));choice.setOnClickListener(v->{canvasView.setGridMode(modes[index]);showGridPanel();});panel.addView(choice); }
+        panel.addView(text("当前选择："+names[canvasView.gridMode().ordinal()],13,MUTED));showToolView(panel);
+    }
+
+    private void showSelectionPanel() {
+        LinearLayout panel = toolPanel("选区与变形"); String[] selections = {"▭ 矩形选区", "○ 椭圆选区", "〰 套索选区"};
+        panel.addView(text("选区方式",13,MUTED));for (int i = 0; i < selections.length; i++) { final int index = i;Button choice=panelButton(selections[i]);boolean selected=canvasView.selectionType()==FrameCanvasView.SelectionType.values()[i];choice.setBackground(makeRounded(selected?ACCENT:Color.rgb(49,53,68),9));choice.setOnClickListener(v->{canvasView.setSelectionType(FrameCanvasView.SelectionType.values()[index]);activateTool(FrameCanvasView.ToolMode.SELECT);showSelectionPanel();});panel.addView(choice); }
+        panel.addView(text("变形方式", 13, MUTED)); String[] transforms = {"标准（等比例）", "自由（宽高独立）", "扭曲", "变形（16锚点）"};
+        for (int i = 0; i < transforms.length; i++) { final int index = i;Button choice=panelButton(transforms[i]);boolean selected=canvasView.transformMode()==FrameCanvasView.TransformMode.values()[i];choice.setBackground(makeRounded(selected?ACCENT:Color.rgb(49,53,68),9));choice.setOnClickListener(v->{canvasView.setTransformMode(FrameCanvasView.TransformMode.values()[index]);showSelectionPanel();});panel.addView(choice); }
+        panel.addView(text("当前："+selections[canvasView.selectionType().ordinal()]+" / "+transforms[canvasView.transformMode().ordinal()],13,MUTED));
+        addToolChoice(panel,"复制选区",v->{if(canvasView.copySelection()){refreshCurrentThumbnail();scheduleAutosave();}else toast("请先创建选区");});addToolChoice(panel,"删除选区内容",v->{if(canvasView.deleteSelectionPixels()){refreshCurrentThumbnail();scheduleAutosave();}else toast("请先创建选区");});addToolChoice(panel,"重置当前变形",v->canvasView.resetSelectionTransform());
+        showToolView(panel); activateTool(FrameCanvasView.ToolMode.SELECT);
+    }
+
+    private void showImageTransformPanel() {
+        LinearLayout panel=toolPanel("插图变形");
+        panel.addView(text("变形模式",13,MUTED));
+        String[] transforms={"标准（等比例）","自由（宽高独立）","扭曲（8锚点）","变形（16锚点）"};
+        for(int i=0;i<transforms.length;i++){
+            final int index=i;Button choice=panelButton(transforms[i]);
+            boolean selected=canvasView.transformMode()==FrameCanvasView.TransformMode.values()[i];
+            choice.setSelected(selected);choice.setBackground(makeRounded(selected?ACCENT:Color.rgb(49,53,68),9));
+            choice.setOnClickListener(v->{canvasView.setTransformMode(FrameCanvasView.TransformMode.values()[index]);activateTool(FrameCanvasView.ToolMode.SELECT);showImageTransformPanel();});
+            panel.addView(choice);
+        }
+        panel.addView(text("当前："+transforms[canvasView.transformMode().ordinal()],13,MUTED));
+        addToolChoice(panel,"删除当前插图",v->{if(canvasView.deleteSelectionPixels()){refreshCurrentThumbnail();scheduleAutosave();showSimpleToolPanel("插图","当前插图已删除");}});
+        showToolView(panel);activateTool(FrameCanvasView.ToolMode.SELECT);
+    }
+
+    private void showPenPanel() {
+        ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("PS 钢笔工具");scroll.addView(panel);activateTool(FrameCanvasView.ToolMode.PEN);
+        panel.addView(text("点击添加节点；拖动节点移动；长按节点切换直线/贝塞尔；蓝色手柄可调整曲线。",12,MUTED));
+        ToggleButton fill=new ToggleButton(this);fill.setTextOn("填充：开启");fill.setTextOff("填充：关闭");fill.setOnCheckedChangeListener((b,v)->canvasView.setPenFill(v));panel.addView(fill);
+        panel.addView(text("填充颜色",12,MUTED));ColorWheelView fillWheel=new ColorWheelView(this);fillWheel.setColor(Color.rgb(79,140,255));fillWheel.setListener((c,f)->canvasView.setPenFillColor(c));panel.addView(fillWheel,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(125)));addSlider(panel,"填充透明度",100,35,p->canvasView.setPenFillOpacity(p/100f),p->p+"%");
+        ToggleButton stroke=new ToggleButton(this);stroke.setTextOn("描边：开启");stroke.setTextOff("描边：关闭");stroke.setChecked(true);stroke.setOnCheckedChangeListener((b,v)->canvasView.setPenStroke(v));panel.addView(stroke);
+        panel.addView(text("描边颜色",12,MUTED));ColorWheelView strokeWheel=new ColorWheelView(this);strokeWheel.setColor(Color.rgb(17,24,39));strokeWheel.setListener((c,f)->canvasView.setPenStrokeColor(c));panel.addView(strokeWheel,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(125)));addSlider(panel,"描边透明度",100,100,p->canvasView.setPenStrokeOpacity(p/100f),p->p+"%");addSlider(panel,"描边粗细",79,3,p->canvasView.setPenStrokeWidth(p+1f),p->(p+1)+" px");
+        Spinner styles=new Spinner(this);String[] names={"实线","虚线","点线","终点箭头","双向箭头"};styles.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));styles.setOnItemSelectedListener(new SimpleItemSelectedListener(canvasView::setPenStrokeStyle));panel.addView(styles,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));
+        addToolChoice(panel,"闭合路径",v->canvasView.setPenClosed(true));addToolChoice(panel,"打开路径",v->canvasView.setPenClosed(false));addToolChoice(panel,"全部转为平滑曲线",v->canvasView.smoothAllPenNodes());addToolChoice(panel,"撤销最后锚点",v->canvasView.undoPenAnchor());addToolChoice(panel,"删除选中锚点",v->canvasView.deleteSelectedPenAnchor());addToolChoice(panel,"完成并烘焙路径",v->canvasView.finishPenPath(false));addToolChoice(panel,"清除路径",v->canvasView.clearPenPath());showToolView(scroll);
     }
 
     private View buildInspector() {
         LinearLayout inspector = new LinearLayout(this);
         inspector.setOrientation(LinearLayout.VERTICAL);
         inspector.setBackgroundColor(PANEL_2);
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setGravity(Gravity.CENTER);
-        String[] labels = {"画笔", "图层", "颜色"};
-        for (int i = 0; i < labels.length; i++) {
-            final int page = i;
-            Button tab = miniButton(labels[i]);
-            tab.setOnClickListener(v -> showInspectorPage(page));
-            tabs.addView(tab, new LinearLayout.LayoutParams(0, dp(44), 1f));
-        }
-        inspector.addView(tabs, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+        LinearLayout switcher = new LinearLayout(this); switcher.setPadding(dp(8), dp(6), dp(8), dp(6));
+        Button toolsButton = miniButton("工具实例"); Button layersButton = miniButton("图层");
+        switcher.addView(toolsButton, new LinearLayout.LayoutParams(0, dp(42), 1f)); switcher.addView(layersButton, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        inspector.addView(switcher, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
         inspectorContent = new FrameLayout(this);
         inspectorPages.clear();
         inspectorPages.add(buildBrushInspectorPage());
-        inspectorPages.add(buildLayerInspectorPage());
         inspectorPages.add(buildColorInspectorPage());
-        for (View page : inspectorPages) inspectorContent.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        inspector.addView(inspectorContent, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        FrameLayout pageHost = new FrameLayout(this); pageHost.addView(inspectorContent, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        layerInspectorView = buildLayerInspectorPage(); pageHost.addView(layerInspectorView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        layerInspectorView.setVisibility(View.GONE); inspector.addView(pageHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        toolsButton.setOnClickListener(v -> { inspectorContent.setVisibility(View.VISIBLE); layerInspectorView.setVisibility(View.GONE); toolsButton.setBackground(makeRounded(ACCENT, 9)); layersButton.setBackground(makeRounded(Color.rgb(52, 56, 70), 9)); });
+        layersButton.setOnClickListener(v -> { inspectorContent.setVisibility(View.GONE); layerInspectorView.setVisibility(View.VISIBLE); refreshLayers(); layersButton.setBackground(makeRounded(ACCENT, 9)); toolsButton.setBackground(makeRounded(Color.rgb(52, 56, 70), 9)); });
+        toolsButton.setBackground(makeRounded(ACCENT, 9));
         showInspectorPage(0);
         refreshLayers();
         return inspector;
@@ -305,19 +550,22 @@ public final class MainActivity extends Activity {
 
     private void showInspectorPage(int index) {
         if (inspectorPages.isEmpty()) return;
-        for (int i = 0; i < inspectorPages.size(); i++) inspectorPages.get(i).setVisibility(i == index ? View.VISIBLE : View.GONE);
-        if (index == 1) refreshLayers();
-        if (index == 2 && colorWheel != null) colorWheel.setColor(canvasView.brush().color);
+        int safe = Math.max(0, Math.min(index, inspectorPages.size() - 1));
+        showToolView(inspectorPages.get(safe));
+        if (safe == 1 && colorWheel != null) colorWheel.setColor(canvasView.brush().color);
     }
 
     private void rebuildBrushInspector() {
         if (inspectorContent == null || inspectorPages.isEmpty()) return;
-        View previous = inspectorPages.get(0);
-        inspectorContent.removeView(previous);
         View replacement = buildBrushInspectorPage();
         inspectorPages.set(0, replacement);
-        inspectorContent.addView(replacement, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         showInspectorPage(0);
+    }
+
+    private void showToolView(View view) {
+        if (inspectorContent == null) return; if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
+        inspectorContent.setVisibility(View.VISIBLE); if (layerInspectorView != null) layerInspectorView.setVisibility(View.GONE);
+        inspectorContent.removeAllViews(); inspectorContent.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private View buildBrushInspectorPage() {
@@ -326,6 +574,24 @@ public final class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(16), dp(12), dp(16), dp(22));
         scroll.addView(panel);
+        boolean eraserPanel = canvasView.brush().type == BrushSettings.Type.ERASER;
+        BrushSettings b = canvasView.brush(); brushPreview = null;
+        if (!eraserPanel) {
+        TextView colorHeading = text("颜色", 17, TEXT); colorHeading.setTypeface(colorHeading.getTypeface(), 1); panel.addView(colorHeading);
+        ColorWheelView brushColorWheel = new ColorWheelView(this); brushColorWheel.setColor(canvasView.brush().color);
+        brushColorWheel.setListener((color, finished) -> setBrushColor(color, finished));
+        panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(158)));
+        colorPreview = text(String.format(Locale.US, "#%06X", 0xFFFFFF & canvasView.brush().color), 13, Color.WHITE);
+        colorPreview.setGravity(Gravity.CENTER); colorPreview.setBackground(makeRounded(canvasView.brush().color, 9)); colorPreview.setOnClickListener(v -> showColorDialog());
+        panel.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+        panel.addView(buildPalette()); panel.addView(text("最近绘画使用的颜色", 12, MUTED));
+        GridLayout brushHistory = new GridLayout(this); brushHistory.setColumnCount(5);
+        for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> { setBrushColor(color, true); markSelectedColor(brushHistory, color); }); brushHistory.addView(swatch, new ViewGroup.LayoutParams(dp(42), dp(36))); }
+        markSelectedColor(brushHistory, canvasView.brush().color);
+        panel.addView(brushHistory); panel.addView(spacer(10));
+        }
+        TextView parameterHeading = text(eraserPanel ? "橡皮参数" : "画笔参数", 17, TEXT); parameterHeading.setTypeface(parameterHeading.getTypeface(), 1); panel.addView(parameterHeading);
+        if (!eraserPanel) {
         brushPresetLabel = text(canvasView.brush().presetName, 17, TEXT);
         brushPresetLabel.setTypeface(brushPresetLabel.getTypeface(), 1);
         panel.addView(brushPresetLabel);
@@ -336,39 +602,40 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(86));
         previewParams.setMargins(0, dp(8), 0, dp(8));
         panel.addView(brushPreview, previewParams);
-        panel.addView(text("笔刷类型", 12, MUTED));
-        BrushSettings b = canvasView.brush();
+        panel.addView(text("笔刷库（内置 CC0 开源笔刷）", 12, MUTED));
         Spinner spinner = new Spinner(this);
-        spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, BrushSettings.Type.values()));
-        spinner.setSelection(b.type.ordinal());
+        BrushPresetAdapter presetAdapter = new BrushPresetAdapter(this, canvasView.brushes()); spinner.setAdapter(presetAdapter);
+        spinner.setSelection(presetAdapter.positionForSourceIndex(canvasView.selectedBrushIndex()));
         spinner.setBackgroundColor(Color.rgb(58, 62, 78));
         spinner.setOnItemSelectedListener(new SimpleItemSelectedListener(position -> {
-            canvasView.brush().type = BrushSettings.Type.values()[position];
+            if (canvasView.brush().type == BrushSettings.Type.ERASER) return;
+            int sourceIndex = presetAdapter.getSourceIndex(position); if (sourceIndex == canvasView.selectedBrushIndex()) return;
+            canvasView.selectBrush(sourceIndex);
             canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);
+            rebuildBrushInspector();
             updateToolSelection();
-            if (brushPreview != null) brushPreview.invalidate();
         }));
         panel.addView(spinner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
-        addSlider(panel, "大小", 499, Math.round(b.size) - 1, p -> b.size = p + 1f, p -> (p + 1) + " px");
-        addSlider(panel, "硬度", 100, Math.round(b.hardness * 100), p -> b.hardness = p / 100f, p -> p + "%");
-        addSlider(panel, "流量", 100, Math.round(b.flow * 100), p -> b.flow = p / 100f, p -> p + "%");
+        }
+        addSlider(panel, "大小", 499, Math.round(b.size) - 1, p -> { b.size = p + 1f; if (b.type == BrushSettings.Type.ERASER) ActiveBrushState.get().eraserSize = b.size; else ActiveBrushState.get().size = b.size; }, p -> (p + 1) + " px");
         addSlider(panel, "透明度", 100, Math.round(b.opacity * 100), p -> b.opacity = p / 100f, p -> p + "%");
-        addSlider(panel, "间距", 98, Math.max(0, Math.round(b.spacing * 100) - 2), p -> b.spacing = (p + 2) / 100f, p -> (p + 2) + "%");
-        addSlider(panel, "线条稳定", 92, Math.round(b.smoothing * 100), p -> b.smoothing = p / 100f, p -> p + "%");
-        addSlider(panel, "散布", 200, Math.round(b.scatter * 100), p -> b.scatter = p / 100f, p -> p + "%");
-        addSlider(panel, "大小抖动", 100, Math.round(b.sizeJitter * 100), p -> b.sizeJitter = p / 100f, p -> p + "%");
-        addSlider(panel, "笔尖圆度", 100, Math.round(b.roundness * 100), p -> b.roundness = Math.max(0.08f, p / 100f), p -> p + "%");
-        addSlider(panel, "压力→大小", 100, Math.round(b.pressureSize * 100), p -> b.pressureSize = p / 100f, p -> p + "%");
-        addSlider(panel, "压力→透明", 100, Math.round(b.pressureOpacity * 100), p -> b.pressureOpacity = p / 100f, p -> p + "%");
+        Button expand = panelButton("展开高级画笔参数 ▼"); panel.addView(expand);
+        Button resetBrush = panelButton("重置当前画笔参数");
+        resetBrush.setOnClickListener(v -> { canvasView.resetCurrentBrush(); rebuildBrushInspector(); toast("当前画笔参数已重置"); });
+        panel.addView(resetBrush);
+        LinearLayout advanced = new LinearLayout(this); advanced.setOrientation(LinearLayout.VERTICAL); advanced.setVisibility(View.GONE);
+        addSlider(advanced, "硬度", 100, Math.round(b.hardness * 100), p -> b.hardness = p / 100f, p -> p + "%");
+        addSlider(advanced, "流量", 100, Math.round(b.flow * 100), p -> b.flow = p / 100f, p -> p + "%");
+        addSlider(advanced, "间距", 98, Math.max(0, Math.round(b.spacing * 100) - 2), p -> b.spacing = (p + 2) / 100f, p -> (p + 2) + "%");
+        addSlider(advanced, "线条稳定", 92, Math.round(b.smoothing * 100), p -> b.smoothing = p / 100f, p -> p + "%");
+        addSlider(advanced, "散布", 200, Math.round(b.scatter * 100), p -> b.scatter = p / 100f, p -> p + "%");
+        addSlider(advanced, "大小抖动", 100, Math.round(b.sizeJitter * 100), p -> b.sizeJitter = p / 100f, p -> p + "%");
+        addSlider(advanced, "笔尖圆度", 100, Math.round(b.roundness * 100), p -> b.roundness = Math.max(0.08f, p / 100f), p -> p + "%");
+        addSlider(advanced, "压力→大小", 100, Math.round(b.pressureSize * 100), p -> b.pressureSize = p / 100f, p -> p + "%");
+        addSlider(advanced, "压力→透明", 100, Math.round(b.pressureOpacity * 100), p -> b.pressureOpacity = p / 100f, p -> p + "%");
+        panel.addView(advanced);
+        expand.setOnClickListener(v -> { boolean show = advanced.getVisibility() != View.VISIBLE; advanced.setVisibility(show ? View.VISIBLE : View.GONE); expand.setText(show ? "收起高级画笔参数 ▲" : "展开高级画笔参数 ▼"); });
         panel.addView(spacer(10));
-        ToggleButton onion = new ToggleButton(this);
-        onion.setTextOn("洋葱皮：开启"); onion.setTextOff("洋葱皮：关闭"); onion.setChecked(true);
-        onion.setTextColor(TEXT); onion.setBackground(makeRounded(ACCENT, 9));
-        onion.setOnCheckedChangeListener((buttonView, checked) -> canvasView.setOnionSkin(checked));
-        panel.addView(onion, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
-        addSlider(panel, "洋葱帧", 5, 2, p -> canvasView.setOnionRange(p, 1), p -> p + " 帧");
-        addSlider(panel, "参考图透明度", 255, 150, canvasView::setReferenceAlpha, String::valueOf);
-        addSlider(panel, "默认帧率", 59, 11, p -> fps = p + 1, p -> (p + 1) + " FPS");
         return scroll;
     }
 
@@ -388,13 +655,13 @@ public final class MainActivity extends Activity {
         panel.addView(layerList);
         GridLayout actions = new GridLayout(this);
         actions.setColumnCount(3);
-        addLayerAction(actions, "+ 图层", v -> { canvasView.addLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
-        addLayerAction(actions, "复制", v -> { canvasView.duplicateLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
-        addLayerAction(actions, "删除", v -> { canvasView.deleteLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
-        addLayerAction(actions, "上移", v -> { canvasView.moveLayer(1); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
-        addLayerAction(actions, "下移", v -> { canvasView.moveLayer(-1); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
-        addLayerAction(actions, "显示", v -> { canvasView.toggleLayerVisible(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
-        addLayerAction(actions, "锁定", v -> { canvasView.toggleLayerLocked(); refreshLayers(); scheduleAutosave(); });
+        addLayerAction(actions, "+ 图层", v -> { recordGlobalChange(); canvasView.addLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
+        addLayerAction(actions, "复制", v -> { recordGlobalChange(); canvasView.duplicateLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
+        addLayerAction(actions, "删除", v -> { recordGlobalChange(); canvasView.deleteLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
+        addLayerAction(actions, "上移", v -> { recordGlobalChange(); canvasView.moveLayer(1); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
+        addLayerAction(actions, "下移", v -> { recordGlobalChange(); canvasView.moveLayer(-1); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
+        addLayerAction(actions, "显示", v -> { recordGlobalChange(); canvasView.toggleLayerVisible(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
+        addLayerAction(actions, "锁定", v -> { recordGlobalChange(); canvasView.toggleLayerLocked(); refreshLayers(); scheduleAutosave(); });
         panel.addView(actions);
         layerOpacityLabel = text("图层透明度 100%", 12, MUTED);
         panel.addView(layerOpacityLabel);
@@ -405,7 +672,7 @@ public final class MainActivity extends Activity {
                 layerOpacityLabel.setText("图层透明度 " + Math.round(progress * 100f / 255f) + "%");
                 if (fromUser && !updatingLayerControls) canvasView.setLayerOpacity(progress);
             }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { if (!updatingLayerControls) recordGlobalChange(); }
             @Override public void onStopTrackingTouch(SeekBar seekBar) { refreshCurrentThumbnail(); scheduleAutosave(); }
         });
         panel.addView(layerOpacityBar);
@@ -421,7 +688,7 @@ public final class MainActivity extends Activity {
         page.addView(heading);
         colorWheel = new ColorWheelView(this);
         colorWheel.setColor(canvasView.brush().color);
-        colorWheel.setListener((color, finished) -> setBrushColor(color));
+        colorWheel.setListener((color, finished) -> setBrushColor(color, finished));
         page.addView(colorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         colorPreview = text("#23232A", 13, Color.WHITE);
         colorPreview.setGravity(Gravity.CENTER);
@@ -429,6 +696,9 @@ public final class MainActivity extends Activity {
         colorPreview.setOnClickListener(v -> showColorDialog());
         page.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
         page.addView(buildPalette());
+        page.addView(text("最近使用的 10 个颜色", 12, MUTED));
+        colorHistoryGrid = new GridLayout(this); colorHistoryGrid.setColumnCount(5); page.addView(colorHistoryGrid);
+        refreshColorHistory();
         TextView hint = text("吸管：选择左侧“吸管”，在画布上按住并移动，松开后自动回到画笔。", 12, MUTED);
         page.addView(hint);
         return page;
@@ -451,14 +721,23 @@ public final class MainActivity extends Activity {
         grid.setPadding(0, dp(6), 0, dp(6));
         for (int color : colors) {
             Button swatch = new Button(this);
+            swatch.setTag(color); swatch.setPadding(0,0,0,0);
             swatch.setContentDescription(String.format(Locale.US, "#%06X", 0xFFFFFF & color));
-            swatch.setBackground(makeRounded(color, 16));
-            swatch.setOnClickListener(v -> setBrushColor(color));
+            swatch.setOnClickListener(v -> { setBrushColor(color); markSelectedColor(grid, color); });
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
             params.width = dp(42); params.height = dp(42); params.setMargins(dp(3), dp(3), dp(3), dp(3));
             grid.addView(swatch, params);
         }
+        markSelectedColor(grid, canvasView.brush().color);
         return grid;
+    }
+
+    private void markSelectedColor(GridLayout grid, int selected) {
+        for (int i=0;i<grid.getChildCount();i++) { View child=grid.getChildAt(i); if (!(child instanceof Button) || !(child.getTag() instanceof Integer)) continue;
+            int color=(Integer)child.getTag(); boolean active=color==selected; Button button=(Button)child;
+            GradientDrawable background=makeRounded(color, active?10:16); background.setStroke(dp(active?3:1), active?contrastColor(color):Color.argb(90,255,255,255)); button.setBackground(background);
+            button.setText(active?"✓":""); button.setTextColor(contrastColor(color)); button.setTextSize(18); button.setTypeface(button.getTypeface(), active?1:0);
+        }
     }
 
     private View buildTimeline() {
@@ -469,12 +748,12 @@ public final class MainActivity extends Activity {
         area.setBackgroundColor(Color.rgb(20, 22, 30));
         GridLayout actions = new GridLayout(this);
         actions.setColumnCount(3);
-        addTimelineAction(actions, "+ 空白", v -> { canvasView.addBlankFrame(defaultDuration()); loopEnd++; refreshTimeline(); scheduleAutosave(); });
-        addTimelineAction(actions, "复制", v -> { canvasView.duplicateFrame(); loopEnd++; refreshTimeline(); scheduleAutosave(); });
-        addTimelineAction(actions, "删除", v -> { canvasView.deleteCurrentFrame(); clampLoop(); refreshTimeline(); scheduleAutosave(); });
+        addTimelineAction(actions, "+ 空白", v -> { recordGlobalChange(); canvasView.addBlankFrame(defaultDuration()); loopEnd++; refreshTimeline(); scheduleAutosave(); });
+        addTimelineAction(actions, "绘画→下帧", v -> copyDrawingToNext());
+        addTimelineAction(actions, "删除", v -> { recordGlobalChange(); canvasView.deleteCurrentFrame(); clampLoop(); refreshTimeline(); scheduleAutosave(); });
         addTimelineAction(actions, "帧时长", v -> showDurationDialog());
-        addTimelineAction(actions, "← 移帧", v -> { canvasView.moveCurrentFrame(-1); refreshTimeline(); scheduleAutosave(); });
-        addTimelineAction(actions, "移帧 →", v -> { canvasView.moveCurrentFrame(1); refreshTimeline(); scheduleAutosave(); });
+        addTimelineAction(actions, "← 移帧", v -> moveFrameAndShow(-1));
+        addTimelineAction(actions, "移帧 →", v -> moveFrameAndShow(1));
         addTimelineAction(actions, "循环起点", v -> { loopStart = canvasView.currentIndex(); if (loopEnd < loopStart) loopEnd = loopStart; updateTimelineSelection(); scheduleAutosave(); });
         addTimelineAction(actions, "循环终点", v -> { loopEnd = canvasView.currentIndex(); if (loopStart > loopEnd) loopStart = loopEnd; updateTimelineSelection(); scheduleAutosave(); });
         addTimelineAction(actions, "全区循环", v -> { loopStart = 0; loopEnd = canvasView.frames().size() - 1; updateTimelineSelection(); scheduleAutosave(); });
@@ -497,8 +776,64 @@ public final class MainActivity extends Activity {
         grid.addView(button, params);
     }
 
+    private void copyDrawingToNext() {
+        recordGlobalChange();
+        if (canvasView.copyDrawingToNextFrame()) loopEnd++;
+        refreshTimeline(); scheduleAutosave(); toast("已复制当前绘画到下一帧");
+    }
+
+    private void moveFrameAndShow(int direction) {
+        canvasView.moveCurrentFrame(direction);
+        canvasView.selectFrame(canvasView.currentIndex());
+        refreshTimeline(); refreshCurrentThumbnail(); refreshLayers(); canvasView.invalidate(); scheduleAutosave();
+    }
+
+    private void strokeUndo() {
+        if (!canvasView.undo()) toast("当前图层没有可撤销的笔画");
+        else { refreshCurrentThumbnail(); scheduleAutosave(); }
+    }
+
+    private void strokeRedo() {
+        if (!canvasView.redo()) toast("当前图层没有可重做的笔画");
+        else { refreshCurrentThumbnail(); scheduleAutosave(); }
+    }
+
+    private void recordGlobalChange() {
+        // Project-wide history intentionally disabled; undo/redo now stays on the current frame.
+    }
+
+    private ProjectSnapshot captureProjectSnapshot() {
+        return new ProjectSnapshot(ProjectIO.snapshot(canvasView.frames()), fps, loopStart, loopEnd, canvasView.currentIndex());
+    }
+
+    private void globalUndoAction() {
+        if (globalUndo.isEmpty()) { toast("没有可撤销的项目操作"); return; }
+        globalRedo.push(captureProjectSnapshot()); applyProjectSnapshot(globalUndo.pop());
+    }
+
+    private void globalRedoAction() {
+        if (globalRedo.isEmpty()) { toast("没有可重做的项目操作"); return; }
+        globalUndo.push(captureProjectSnapshot()); applyProjectSnapshot(globalRedo.pop());
+    }
+
+    private void applyProjectSnapshot(ProjectSnapshot snapshot) {
+        stopPlayback(); canvasView.setFrames(snapshot.frames); snapshot.frames = new ArrayList<>();
+        fps = snapshot.fps; loopStart = snapshot.loopStart; loopEnd = snapshot.loopEnd;
+        canvasView.selectFrame(snapshot.selectedFrame); refreshTimeline(); scheduleAutosave();
+    }
+
+    private static void recycleSnapshot(ProjectSnapshot snapshot) { ProjectIO.recycle(snapshot.frames); snapshot.frames.clear(); }
+
+    private static final class ProjectSnapshot {
+        List<AnimationFrame> frames; final int fps, loopStart, loopEnd, selectedFrame;
+        ProjectSnapshot(List<AnimationFrame> frames, int fps, int loopStart, int loopEnd, int selectedFrame) {
+            this.frames = frames; this.fps = fps; this.loopStart = loopStart; this.loopEnd = loopEnd; this.selectedFrame = selectedFrame;
+        }
+    }
+
     private void refreshTimeline() {
         if (timelineStrip == null) return;
+        final int generation = ++thumbnailGeneration;
         recycleTimelineThumbnails();
         timelineStrip.removeAllViews();
         timelineItems.clear();
@@ -511,7 +846,9 @@ public final class MainActivity extends Activity {
             item.setPadding(dp(5), dp(5), dp(5), dp(3));
             ImageView thumb = new ImageView(this);
             thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            thumb.setImageBitmap(makeThumbnail(frames.get(i)));
+            AnimationFrame frame = frames.get(i);
+            if (frame.hasPreview()) thumb.setImageBitmap(makeThumbnail(frame));
+            else { thumb.setBackgroundColor(Color.rgb(45, 49, 62)); queueThumbnail(frame, index, generation); }
             item.addView(thumb, new LinearLayout.LayoutParams(dp(106), dp(82)));
             TextView number = text((i + 1) + " · " + frames.get(i).durationMs + "ms", 11, TEXT);
             number.setGravity(Gravity.CENTER);
@@ -524,6 +861,20 @@ public final class MainActivity extends Activity {
             timelineItems.add(item);
         }
         clampLoop(); updateTimelineSelection(); refreshLayers();
+    }
+
+    private void queueThumbnail(AnimationFrame frame, int index, int generation) {
+        thumbnailExecutor.execute(() -> {
+            if (generation != thumbnailGeneration || Thread.currentThread().isInterrupted()) return;
+            if (frame == canvasView.currentFrame() && canvasView.isDrawing()) return;
+            Bitmap preview;
+            try { preview = frame.previewBitmap(); } catch (Exception ignored) { return; }
+            runOnUiThread(() -> {
+                if (generation != thumbnailGeneration || index >= timelineItems.size()) { preview.recycle(); return; }
+                ImageView image = (ImageView) timelineItems.get(index).getChildAt(0);
+                recycleImageView(image); image.setBackgroundColor(Color.TRANSPARENT); image.setImageBitmap(preview);
+            });
+        });
     }
 
     private void refreshCurrentThumbnail() {
@@ -539,10 +890,7 @@ public final class MainActivity extends Activity {
     }
 
     private Bitmap makeThumbnail(AnimationFrame frame) {
-        Bitmap composite = frame.composite(Color.WHITE);
-        Bitmap thumb = Bitmap.createScaledBitmap(composite, 212, 164, true);
-        if (thumb != composite) composite.recycle();
-        return thumb;
+        return frame.previewBitmap();
     }
 
     private void recycleTimelineThumbnails() {
@@ -576,17 +924,19 @@ public final class MainActivity extends Activity {
 
     private void refreshLayers() {
         if (layerList == null || canvasView == null) return;
+        recycleLayerThumbnails();
         layerList.removeAllViews();
         AnimationFrame frame = canvasView.currentFrame();
         for (int i = frame.layers.size() - 1; i >= 0; i--) {
             final int index = i;
             FrameLayer layer = frame.layers.get(i);
             String flags = (layer.visible ? "● " : "○ ") + (layer.locked ? "[锁] " : "") + layer.name;
-            Button row = panelButton(flags);
-            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(4),dp(2),dp(4),dp(2));
             row.setBackground(makeRounded(i == frame.selectedLayer ? ACCENT : Color.rgb(49, 53, 68), 8));
-            row.setOnClickListener(v -> { canvasView.selectLayer(index); refreshLayers(); });
-            row.setOnLongClickListener(v -> { showRenameLayerDialog(index); return true; });
+            ImageView thumbnail=new ImageView(this);thumbnail.setScaleType(ImageView.ScaleType.CENTER_INSIDE);thumbnail.setBackgroundColor(Color.rgb(38,41,52));thumbnail.setImageBitmap(makeLayerThumbnail(layer));row.addView(thumbnail,new LinearLayout.LayoutParams(dp(48),dp(34)));
+            Button label=panelButton(flags);label.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);label.setBackgroundColor(Color.TRANSPARENT);row.addView(label,new LinearLayout.LayoutParams(0,dp(38),1f));
+            View.OnClickListener select=v->{if(canvasView.currentFrame().selectedLayer!=index)recordGlobalChange();canvasView.selectLayer(index);refreshLayers();};row.setOnClickListener(select);label.setOnClickListener(select);
+            View.OnLongClickListener rename=v->{showRenameLayerDialog(index);return true;};row.setOnLongClickListener(rename);label.setOnLongClickListener(rename);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
             params.setMargins(0, dp(2), 0, dp(2));
             layerList.addView(row, params);
@@ -598,6 +948,9 @@ public final class MainActivity extends Activity {
         layerOpacityLabel.setText("图层透明度 " + Math.round(selected.opacity * 100f / 255f) + "%");
         updatingLayerControls = false;
     }
+
+    private Bitmap makeLayerThumbnail(FrameLayer layer){return layer.thumbnailBitmap(dp(48),dp(34));}
+    private void recycleLayerThumbnails(){if(layerList==null)return;for(int i=0;i<layerList.getChildCount();i++){View row=layerList.getChildAt(i);if(row instanceof ViewGroup&&((ViewGroup)row).getChildCount()>0&&((ViewGroup)row).getChildAt(0) instanceof ImageView)recycleImageView((ImageView)((ViewGroup)row).getChildAt(0));}}
 
     private void togglePlayback() {
         if (playing) { stopPlayback(); return; }
@@ -622,6 +975,7 @@ public final class MainActivity extends Activity {
     private int defaultDuration() { return Math.max(20, Math.round(1000f / Math.max(1, fps))); }
 
     private void applyFpsToAll() {
+        recordGlobalChange();
         int duration = defaultDuration();
         for (AnimationFrame frame : canvasView.frames()) frame.durationMs = duration;
         refreshTimeline(); scheduleAutosave(); toast("已将全部帧设为 " + fps + " FPS");
@@ -636,7 +990,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("取消", null).setPositiveButton("应用", (d, w) -> {
                     try {
                         int value = Math.max(20, Math.min(10_000, Integer.parseInt(input.getText().toString())));
-                        canvasView.currentFrame().durationMs = value; refreshCurrentThumbnail(); scheduleAutosave();
+                        recordGlobalChange(); canvasView.currentFrame().durationMs = value; refreshCurrentThumbnail(); scheduleAutosave();
                     } catch (NumberFormatException e) { toast("请输入有效数字"); }
                 }).show();
     }
@@ -649,7 +1003,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("重命名图层").setView(input).setNegativeButton("取消", null)
                 .setPositiveButton("保存", (d, w) -> {
                     String value = input.getText().toString().trim();
-                    if (!value.isEmpty()) frame.layers.get(index).name = value;
+                    if (!value.isEmpty()) { recordGlobalChange(); frame.layers.get(index).name = value; }
                     refreshLayers(); scheduleAutosave();
                 }).show();
     }
@@ -672,7 +1026,7 @@ public final class MainActivity extends Activity {
                         List<AnimationFrame> frames = new ArrayList<>();
                         AnimationFrame frame = new AnimationFrame(cw, ch);
                         frame.durationMs = defaultDuration(); frames.add(frame);
-                        canvasView.setFrames(frames); loopStart = 0; loopEnd = 0;
+                        recordGlobalChange(); canvasView.setFrames(frames); loopStart = 0; loopEnd = 0;
                         refreshTimeline(); scheduleAutosave();
                     } catch (NumberFormatException e) { toast("请输入有效尺寸"); }
                 }).show();
@@ -686,6 +1040,12 @@ public final class MainActivity extends Activity {
 
     private void openGifPicker() { openPicker("image/gif", REQUEST_IMPORT_GIF); }
     private void openVideoPicker() { openPicker("video/*", REQUEST_IMPORT_VIDEO); }
+    private void openImagePicker() {
+        stopPlayback(); Intent intent;
+        if (Build.VERSION.SDK_INT >= 33) intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+        else intent = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
+        intent.setType("image/*"); startActivityForResult(intent, REQUEST_INSERT_IMAGE);
+    }
     private void openProjectPicker() { openPicker("application/zip", REQUEST_OPEN_PROJECT); }
     private void openBrushPicker() {
         stopPlayback();
@@ -719,8 +1079,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){projectLibraryImportPending=false;showProjectBrowser();}return;}
         Uri uri = data.getData();
+        if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){requestImportedProjectName(uri,requestCode==REQUEST_IMPORT_GIF);return;}
+        if (requestCode == REQUEST_OPEN_PROJECT || requestCode == REQUEST_SAVE_PROJECT) rememberProjectUri(uri, data.getFlags());
         if (requestCode == REQUEST_IMPORT_GIF) importGif(uri);
         else if (requestCode == REQUEST_IMPORT_VIDEO) importVideo(uri);
         else if (requestCode == REQUEST_OPEN_PROJECT) loadProject(uri);
@@ -728,26 +1090,88 @@ public final class MainActivity extends Activity {
         else if (requestCode == REQUEST_EXPORT_GIF) exportGif(uri);
         else if (requestCode == REQUEST_EXPORT_MP4) exportMp4(uri);
         else if (requestCode == REQUEST_IMPORT_BRUSH) importBrush(uri);
+        else if (requestCode == REQUEST_INSERT_IMAGE) insertImage(uri);
+    }
+
+    private void insertImage(Uri uri) {
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            Bitmap bitmap = BitmapFactory.decodeStream(input);
+            if (bitmap == null) throw new IllegalArgumentException("图片无法解析");
+            canvasView.insertImage(bitmap); bitmap.recycle(); refreshCurrentThumbnail(); scheduleAutosave();showImageTransformPanel();
+            toast("图片已插入当前帧的当前图层");
+        } catch (Exception e) { toast("插入图片失败：" + safeMessage(e)); }
+    }
+
+    private void showTextInsertDialog(float x, float y) {
+        EditText input=new EditText(this);input.setHint("输入文字（支持换行）");input.setMinLines(2);
+        new AlertDialog.Builder(this).setTitle("输入文字").setView(input).setNegativeButton("取消",null).setPositiveButton("完成",(dialog,which)->{
+            canvasView.insertText(input.getText().toString(),x,y,textFont,textSize,textAngle,textStyle,textColor,textOpacity,textLetterSpacing,textLineSpacing);refreshCurrentThumbnail();scheduleAutosave();
+        }).show();
+    }
+
+    private void saveProjectDirect() {
+        if (lastProjectUri == null) openProjectSaver(); else saveProject(Uri.parse(lastProjectUri));
+    }
+
+    private File managedProjectDirectory(){File directory=new File(getFilesDir(),"projects");if(!directory.exists())directory.mkdirs();return directory;}
+    private File managedProjectFile(String name){String safe=name.trim().replaceAll("[\\\\/:*?\"<>|]","_");return new File(managedProjectDirectory(),safe+".framecanvas");}
+    private File managedPreviewFile(File project){return new File(project.getAbsolutePath()+".preview.png");}
+    private String nextDefaultProjectName(){for(int i=1;;i++){String name="项目"+i;if(!managedProjectFile(name).exists())return name;}}
+
+    private void showProjectBrowser(){
+        Dialog dialog=new Dialog(this,android.R.style.Theme_Material_NoActionBar);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(28),dp(22),dp(28),dp(20));root.setBackgroundColor(PANEL_BG);
+        TextView heading=text("选择项目",24,TEXT);heading.setTypeface(heading.getTypeface(),1);root.addView(heading,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(52)));
+        GridLayout grid=new GridLayout(this);grid.setColumnCount(4);grid.setAlignmentMode(GridLayout.ALIGN_BOUNDS);ScrollView scroll=new ScrollView(this);scroll.addView(grid);root.addView(scroll,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f));
+        File[] files=managedProjectDirectory().listFiles((dir,name)->name.endsWith(".framecanvas"));if(files==null)files=new File[0];Arrays.sort(files,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+        if(files.length==0){TextView empty=text("还没有项目，请从下方创建或导入",15,MUTED);GridLayout.LayoutParams ep=new GridLayout.LayoutParams();ep.width=dp(800);ep.height=dp(90);grid.addView(empty,ep);}
+        for(File file:files){String name=file.getName().substring(0,file.getName().length()-12);LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(6),dp(6),dp(6),dp(6));card.setBackground(makeRounded(Color.rgb(43,47,60),12));ImageView cover=new ImageView(this);cover.setScaleType(ImageView.ScaleType.CENTER_CROP);cover.setBackgroundColor(Color.rgb(33,36,46));loadProjectCover(file,cover);card.addView(cover,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(118)));LinearLayout caption=new LinearLayout(this);caption.setGravity(Gravity.CENTER_VERTICAL);TextView title=text(name,14,TEXT);title.setGravity(Gravity.CENTER_VERTICAL);Button delete=miniButton("×");caption.addView(title,new LinearLayout.LayoutParams(0,dp(38),1f));caption.addView(delete,new LinearLayout.LayoutParams(dp(40),dp(34)));card.addView(caption);View.OnClickListener open=v->{dialog.dismiss();loadManagedProject(file,name);};card.setOnClickListener(open);cover.setOnClickListener(open);title.setOnClickListener(open);delete.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("删除项目").setMessage("确定删除“"+name+"”吗？").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{file.delete();managedPreviewFile(file).delete();dialog.dismiss();showProjectBrowser();}).show());GridLayout.LayoutParams cp=new GridLayout.LayoutParams();cp.width=dp(218);cp.height=dp(174);cp.setMargins(dp(8),dp(8),dp(8),dp(8));grid.addView(card,cp);}
+        LinearLayout footer=new LinearLayout(this);footer.setGravity(Gravity.CENTER);Button create=panelButton("＋ 创建项目"),importButton=panelButton("导入 GIF / 视频");footer.addView(create,new LinearLayout.LayoutParams(0,dp(52),1f));LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(0,dp(52),1f);ip.setMargins(dp(16),0,0,0);footer.addView(importButton,ip);root.addView(footer,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(60)));create.setOnClickListener(v->{dialog.dismiss();showManagedNewProjectDialog();});importButton.setOnClickListener(v->{dialog.dismiss();showProjectImportChoice();});dialog.setContentView(root);dialog.setCancelable(false);dialog.show();Window window=dialog.getWindow();if(window!=null)window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    private void showManagedNewProjectDialog(){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(24),dp(6),dp(24),0);EditText name=new EditText(this);name.setHint("项目名称");name.setText(nextDefaultProjectName());Spinner resolution=new Spinner(this);String[] presets={"1920 × 1080","1280 × 720","1080 × 1080","2048 × 1536","自定义"};resolution.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,presets));EditText width=numberInput("宽度","1920"),height=numberInput("高度","1080");resolution.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{int[][] sizes={{1920,1080},{1280,720},{1080,1080},{2048,1536}};if(p<sizes.length){width.setText(String.valueOf(sizes[p][0]));height.setText(String.valueOf(sizes[p][1]));}}));content.addView(name);content.addView(resolution);content.addView(width);content.addView(height);new AlertDialog.Builder(this).setTitle("创建项目 / 选择分辨率").setView(content).setNegativeButton("返回",(d,w)->showProjectBrowser()).setPositiveButton("创建",(d,w)->{try{String projectName=name.getText().toString().trim();int cw=Integer.parseInt(width.getText().toString()),ch=Integer.parseInt(height.getText().toString());if(projectName.isEmpty()||cw<64||ch<64||cw>4096||ch>4096||(long)cw*ch>12_000_000L){toast("请填写名称和有效画布尺寸");showProjectBrowser();return;}File file=managedProjectFile(projectName);if(file.exists()){toast("项目名称已经存在");showProjectBrowser();return;}List<AnimationFrame> frames=new ArrayList<>();AnimationFrame frame=new AnimationFrame(cw,ch);frame.durationMs=defaultDuration();frames.add(frame);canvasView.setFrames(frames);loopStart=loopEnd=0;currentProjectName=projectName;currentManagedProject=file;refreshTimeline();saveManagedProject(file,true);}catch(Exception e){toast("无法创建项目");showProjectBrowser();}}).show();}
+
+    private void showProjectImportChoice(){new AlertDialog.Builder(this).setTitle("导入为新项目").setItems(new String[]{"导入 GIF","导入视频"},(d,which)->{projectLibraryImportPending=true;if(which==0)openGifPicker();else openVideoPicker();}).setNegativeButton("返回",(d,w)->showProjectBrowser()).show();}
+    private void requestImportedProjectName(Uri uri,boolean gif){EditText name=new EditText(this);name.setText(nextDefaultProjectName());name.setSelectAllOnFocus(true);new AlertDialog.Builder(this).setTitle("输入项目名称").setView(name).setNegativeButton("返回",(d,w)->{projectLibraryImportPending=false;showProjectBrowser();}).setPositiveButton("开始导入",(d,w)->{String value=name.getText().toString().trim();if(value.isEmpty())value=nextDefaultProjectName();if(managedProjectFile(value).exists()){toast("项目名称已经存在");projectLibraryImportPending=false;showProjectBrowser();return;}pendingManagedImportName=value;projectLibraryImportPending=false;if(gif)importGif(uri);else importVideo(uri);}).show();}
+
+    private void loadProjectCover(File file,ImageView view){File preview=managedPreviewFile(file);Bitmap ready=BitmapFactory.decodeFile(preview.getAbsolutePath());if(ready!=null){view.setImageBitmap(ready);return;}thumbnailExecutor.execute(()->{List<AnimationFrame> frames=null;try(InputStream input=new FileInputStream(file)){ProjectIO.Project project=ProjectIO.load(input);frames=project.frames;Bitmap composite=frames.get(0).composite(Color.rgb(32,35,44));Bitmap cover=scaleProjectCover(composite);composite.recycle();try(OutputStream output=new FileOutputStream(preview)){cover.compress(Bitmap.CompressFormat.PNG,100,output);}runOnUiThread(()->view.setImageBitmap(cover));}catch(Exception ignored){}finally{if(frames!=null)ProjectIO.recycle(frames);}});}
+    private Bitmap scaleProjectCover(Bitmap source){int width=480,height=270;Bitmap output=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(output);canvas.drawColor(Color.rgb(32,35,44));float scale=Math.min((float)width/source.getWidth(),(float)height/source.getHeight());float w=source.getWidth()*scale,h=source.getHeight()*scale;Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);canvas.drawBitmap(source,null,new android.graphics.RectF((width-w)/2f,(height-h)/2f,(width+w)/2f,(height+h)/2f),paint);return output;}
+
+    private void saveManagedProjectCommand(){if(currentManagedProject!=null){saveManagedProject(currentManagedProject,true);return;}EditText input=new EditText(this);input.setHint("项目名称");new AlertDialog.Builder(this).setTitle("保存项目").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",(d,w)->{String name=input.getText().toString().trim();if(name.isEmpty()){toast("请输入项目名称");return;}File file=managedProjectFile(name);if(file.exists()){toast("项目名称已经存在");return;}currentProjectName=name;currentManagedProject=file;saveManagedProject(file,true);}).show();}
+
+    private void saveManagedProject(File file,boolean notify){setBusy(true,"正在保存项目…");List<AnimationFrame> copy=ProjectIO.snapshot(canvasView.frames());int saveFps=fps,saveStart=loopStart,saveEnd=loopEnd;new Thread(()->{File temporary=new File(file.getParentFile(),file.getName()+".tmp");try(OutputStream output=new FileOutputStream(temporary)){writeManagedPreview(file,copy.get(0));ProjectIO.save(output,copy,saveFps,saveStart,saveEnd);if(file.exists()&&!file.delete())throw new IllegalStateException("无法覆盖项目");if(!temporary.renameTo(file))throw new IllegalStateException("无法完成保存");runOnUiThread(()->{setBusy(false,null);if(notify)toast("项目“"+currentProjectName+"”已保存");});}catch(Exception e){runOnUiThread(()->failBusy("项目保存失败："+safeMessage(e)));}finally{if(temporary.exists())temporary.delete();ProjectIO.recycle(copy);}},"managed-project-save").start();}
+
+    private void writeManagedPreview(File project,AnimationFrame frame)throws Exception{Bitmap composite=frame.composite(Color.rgb(32,35,44));Bitmap cover=scaleProjectCover(composite);composite.recycle();try(OutputStream output=new FileOutputStream(managedPreviewFile(project))){if(!cover.compress(Bitmap.CompressFormat.PNG,100,output))throw new IllegalStateException("无法保存项目封面");}finally{cover.recycle();}}
+
+    private void loadManagedProject(File file,String name){setBusy(true,"正在打开项目…");new Thread(()->{try(InputStream input=new FileInputStream(file)){ProjectIO.Project project=ProjectIO.load(input);runOnUiThread(()->{currentManagedProject=file;currentProjectName=name;applyProject(project,"项目“"+name+"”已打开");});}catch(Exception e){runOnUiThread(()->{failBusy("项目打开失败："+safeMessage(e));showProjectBrowser();});}},"managed-project-load").start();}
+
+    private void rememberProjectUri(Uri uri, int flags) {
+        try { getContentResolver().takePersistableUriPermission(uri, flags & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)); }
+        catch (Exception ignored) { }
+        lastProjectUri = uri.toString();
+        getSharedPreferences("ui_state", MODE_PRIVATE).edit().putString("last_project_uri", lastProjectUri).apply();
     }
 
     private void importBrush(Uri uri) {
         String name = displayName(uri);
         String lower = name.toLowerCase(Locale.US);
+        BrushSettings importedBrush = new BrushSettings();
+        importedBrush.color = canvasView.brush().color;
         try {
             if (lower.endsWith(".png")) {
                 try (InputStream input = getContentResolver().openInputStream(uri)) {
                     if (input == null) throw new IllegalStateException("无法读取笔尖图片");
                     Bitmap bitmap = BitmapFactory.decodeStream(input);
                     if (bitmap == null) throw new IllegalArgumentException("PNG 笔尖无法解析");
-                    BrushPresetIO.importTip(bitmap, name, canvasView.brush());
+                    BrushPresetIO.importTip(bitmap, name, importedBrush);
                     bitmap.recycle();
                 }
             } else {
                 try (InputStream input = getContentResolver().openInputStream(uri)) {
                     if (input == null) throw new IllegalStateException("无法读取笔刷文件");
-                    BrushPresetIO.importMyPaint(input, name, canvasView.brush());
+                    BrushPresetIO.importMyPaint(input, name, importedBrush);
                 }
             }
+            canvasView.addImportedBrush(importedBrush);
             canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);
             rebuildBrushInspector();
             updateToolSelection();
@@ -770,6 +1194,7 @@ public final class MainActivity extends Activity {
 
     private void importGif(Uri uri) {
         setBusy(true, "正在拆分 GIF…");
+        showImportProgress("正在读取原始 GIF…", 2);
         new Thread(() -> {
             List<AnimationFrame> imported = new ArrayList<>();
             try (InputStream input = getContentResolver().openInputStream(uri); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
@@ -777,32 +1202,32 @@ public final class MainActivity extends Activity {
                 byte[] buffer = new byte[32 * 1024]; int read;
                 while ((read = input.read(buffer)) >= 0) bytes.write(buffer, 0, read);
                 byte[] gif = bytes.toByteArray();
+                updateImportProgress("正在解析全部帧", 35);
                 Movie movie = Movie.decodeByteArray(gif, 0, gif.length);
                 if (movie == null || movie.width() <= 0 || movie.height() <= 0) throw new IllegalArgumentException("GIF 文件无法解析");
                 int sourceWidth = movie.width(), sourceHeight = movie.height();
                 int duration = movie.duration() > 0 ? movie.duration() : 1000;
-                int count = Math.min(120, Math.max(1, (int) Math.ceil(duration / (double) defaultDuration())));
-                double targetPixels = importPixelBudget(count);
-                double scale = Math.min(1d, Math.sqrt(targetPixels / ((double) sourceWidth * sourceHeight)));
-                scale = Math.min(scale, 1600d / Math.max(sourceWidth, sourceHeight));
-                int width = Math.max(1, (int) Math.round(sourceWidth * scale));
-                int height = Math.max(1, (int) Math.round(sourceHeight * scale));
+                int width = sourceWidth, height = sourceHeight;
+                GifTimeline timeline = GifTimeline.parse(gif);
+                int count = timeline.timesMs.length;
+                if (count == 0) count = Math.max(1, (int) Math.ceil(duration / (double) defaultDuration()));
+                GifFrameSource.Shared gifSource = GifFrameSource.create(gif, movie);
                 for (int i = 0; i < count; i++) {
                     AnimationFrame frame = new AnimationFrame(width, height);
-                    frame.durationMs = Math.max(20, duration / count);
-                    frame.reference = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                    Canvas target = new Canvas(frame.reference); target.drawColor(Color.WHITE);
-                    movie.setTime(count == 1 ? 0 : (int) ((long) i * duration / count));
-                    target.scale((float) width / sourceWidth, (float) height / sourceHeight); movie.draw(target, 0, 0);
+                    frame.durationMs = timeline.delaysMs.length == count ? timeline.delaysMs[i] : Math.max(10, duration / count);
+                    int timeMs = timeline.timesMs.length == count ? timeline.timesMs[i] : (count == 1 ? 0 : (int) ((long) i * duration / count));
+                    frame.setGifSource(GifFrameSource.at(gifSource, timeMs));
                     imported.add(frame);
+                    if (i % Math.max(1, count / 30) == 0) updateImportProgress("正在建立无损帧索引", 40 + i * 55 / count);
                 }
-                runOnUiThread(() -> acceptImported(imported, "已导入 " + imported.size() + " 个 GIF 采样帧"));
+                runOnUiThread(() -> acceptImported(imported, "已按原尺寸导入全部 " + imported.size() + " 个 GIF 帧"));
             } catch (Exception e) { ProjectIO.recycle(imported); runOnUiThread(() -> failBusy("GIF 导入失败：" + safeMessage(e))); }
         }, "gif-import").start();
     }
 
     private void importVideo(Uri uri) {
-        setBusy(true, "正在从视频采样画面…");
+        setBusy(true, "正在导入全部视频帧…");
+        showImportProgress("正在读取视频…", 2);
         new Thread(() -> {
             List<AnimationFrame> imported = new ArrayList<>();
             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
@@ -812,39 +1237,35 @@ public final class MainActivity extends Activity {
                 String durationValue = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
                 long durationMs = durationValue == null ? 0 : Long.parseLong(durationValue);
                 if (durationMs <= 0) throw new IllegalArgumentException("无法取得视频时长");
-                int count = Math.min(120, Math.max(1, (int) Math.ceil(durationMs / (double) defaultDuration())));
+                Bitmap first = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST);
+                if (first == null) throw new IllegalArgumentException("视频中没有可读取的画面");
+                int width = first.getWidth(), height = first.getHeight();
+                String countValue = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT);
+                int count = countValue == null ? Math.max(1, (int) Math.ceil(durationMs / (double) defaultDuration()))
+                        : Math.max(1, Integer.parseInt(countValue));
                 for (int i = 0; i < count; i++) {
-                    long timeUs = Math.min(durationMs * 1000L - 1, i * 1_000_000L / Math.max(1, fps));
-                    Bitmap source = retriever.getFrameAtTime(Math.max(0, timeUs), MediaMetadataRetriever.OPTION_CLOSEST);
+                    long timeUs = Math.min(durationMs * 1000L - 1, (long) i * durationMs * 1000L / count);
+                    Bitmap source = i == 0 ? first : retriever.getFrameAtTime(Math.max(0, timeUs), MediaMetadataRetriever.OPTION_CLOSEST);
                     if (source == null) continue;
-                    double targetPixels = importPixelBudget(count);
-                    double scale = Math.min(1d, Math.sqrt(targetPixels / ((double) source.getWidth() * source.getHeight())));
-                    scale = Math.min(scale, 1600d / Math.max(source.getWidth(), source.getHeight()));
-                    int width = Math.max(2, (int) Math.round(source.getWidth() * scale));
-                    int height = Math.max(2, (int) Math.round(source.getHeight() * scale));
                     Bitmap scaled = Bitmap.createScaledBitmap(source, width, height, true);
                     Bitmap reference = scaled.copy(Bitmap.Config.ARGB_8888, true);
                     if (scaled != source) scaled.recycle();
                     source.recycle();
                     AnimationFrame frame = new AnimationFrame(width, height);
-                    frame.durationMs = defaultDuration(); frame.reference = reference; imported.add(frame);
+                    frame.durationMs = Math.max(10, (int) (durationMs / count)); frame.setReference(reference); frame.cacheAndRelease(); imported.add(frame);
+                    if (i % Math.max(1, count / 50) == 0) updateImportProgress("正在导入全部视频帧", 5 + i * 90 / count);
                 }
                 if (imported.isEmpty()) throw new IllegalArgumentException("视频中没有可读取的画面");
-                boolean limited = count >= 120;
-                runOnUiThread(() -> acceptImported(imported, "已导入 " + imported.size() + " 个视频采样帧" + (limited ? "（达到 120 帧上限）" : "")));
+                runOnUiThread(() -> acceptImported(imported, "已按原尺寸导入全部 " + imported.size() + " 个视频帧"));
             } catch (Exception e) { ProjectIO.recycle(imported); runOnUiThread(() -> failBusy("视频导入失败：" + safeMessage(e))); }
             finally { try { retriever.release(); } catch (Exception ignored) { } }
         }, "video-import").start();
     }
 
     private void acceptImported(List<AnimationFrame> imported, String message) {
-        canvasView.setFrames(imported); loopStart = 0; loopEnd = imported.size() - 1;
-        setBusy(false, null); refreshTimeline(); scheduleAutosave(); toast(message);
-    }
-
-    private double importPixelBudget(int frameCount) {
-        double heapBudget = Runtime.getRuntime().maxMemory() * 0.32d;
-        return Math.max(90_000d, Math.min(1_000_000d, heapBudget / (Math.max(1, frameCount) * 8d)));
+        recordGlobalChange(); canvasView.setFrames(imported); loopStart = 0; loopEnd = imported.size() - 1;
+        hideImportProgress(); setBusy(false, null); refreshTimeline(); scheduleAutosave(); toast(message);
+        if(pendingManagedImportName!=null){currentProjectName=pendingManagedImportName;currentManagedProject=managedProjectFile(currentProjectName);pendingManagedImportName=null;saveManagedProject(currentManagedProject,true);}
     }
 
     private void saveProject(Uri uri) {
@@ -886,7 +1307,7 @@ public final class MainActivity extends Activity {
                 try (GifEncoder encoder = new GifEncoder(output, copy.get(0).width(), copy.get(0).height(), fps)) {
                     for (AnimationFrame frame : copy) {
                         Bitmap composite = frame.composite(Color.WHITE);
-                        encoder.writeFrame(composite, frame.durationMs); composite.recycle();
+                        encoder.writeFrame(composite, frame.durationMs); composite.recycle(); frame.cacheAndRelease();
                     }
                 }
                 runOnUiThread(() -> { setBusy(false, null); toast("GIF 已保存"); });
@@ -916,14 +1337,18 @@ public final class MainActivity extends Activity {
 
     private void performAutosave() {
         if (autosaving || canvasView == null) return;
+        if (canvasView.isDrawing()) { autosaveHandler.postDelayed(autosaveRunnable, 1000); return; }
         autosaving = true;
         List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
         int saveFps = fps, saveStart = loopStart, saveEnd = loopEnd;
         new Thread(() -> {
-            try (OutputStream output = new FileOutputStream(autosaveFile)) {
+            File temporary = new File(getFilesDir(), "autosave.framecanvas.tmp");
+            try (OutputStream output = new FileOutputStream(temporary)) {
                 ProjectIO.save(output, copy, saveFps, saveStart, saveEnd);
+                if (autosaveFile.exists() && !autosaveFile.delete()) throw new IllegalStateException("无法更新自动保存");
+                if (!temporary.renameTo(autosaveFile)) throw new IllegalStateException("无法完成自动保存");
             } catch (Exception ignored) { }
-            finally { ProjectIO.recycle(copy); runOnUiThread(() -> autosaving = false); }
+            finally { if (temporary.exists()) temporary.delete(); ProjectIO.recycle(copy); runOnUiThread(() -> autosaving = false); }
         }, "project-autosave").start();
     }
 
@@ -939,7 +1364,7 @@ public final class MainActivity extends Activity {
     }
 
     private void setBusy(boolean busy, String message) { canvasView.setEnabled(!busy); if (message != null) toast(message); }
-    private void failBusy(String message) { setBusy(false, null); toast(message); }
+    private void failBusy(String message) { hideImportProgress(); setBusy(false, null); toast(message); }
 
     private void showColorDialog() {
         int current = canvasView.brush().color;
@@ -973,13 +1398,47 @@ public final class MainActivity extends Activity {
     }
 
     private void setBrushColor(int color) {
+        setBrushColor(color, true);
+    }
+
+    private void setBrushColor(int color, boolean recordHistory) {
         canvasView.brush().color = color;
+        ActiveBrushState.get().color = color;
         if (colorPreview != null) {
             colorPreview.setText(String.format(Locale.US, "#%06X", color & 0xFFFFFF));
             colorPreview.setTextColor(contrastColor(color));
             colorPreview.setBackground(makeRounded(color, 10));
         }
         if (colorWheel != null && colorWheel.getColor() != color) colorWheel.setColor(color);
+        canvasView.saveBrushSettings();
+    }
+
+    private void loadRecentColors() {
+        android.content.SharedPreferences state = getSharedPreferences("ui_state", MODE_PRIVATE);
+        if (!state.getBoolean("paint_only_color_history", false)) {
+            state.edit().remove("recent_colors").putBoolean("paint_only_color_history", true).apply(); return;
+        }
+        String saved = state.getString("recent_colors", "");
+        for (String value : saved.split(",")) try { if (!value.isEmpty()) recentColors.add((int) Long.parseLong(value, 16)); } catch (Exception ignored) { }
+    }
+
+    private void recordColor(int color) {
+        recentColors.remove(Integer.valueOf(color)); recentColors.add(0, color);
+        while (recentColors.size() > 10) recentColors.remove(recentColors.size() - 1);
+        StringBuilder saved = new StringBuilder();
+        for (int value : recentColors) { if (saved.length() > 0) saved.append(','); saved.append(Integer.toHexString(value)); }
+        getSharedPreferences("ui_state", MODE_PRIVATE).edit().putString("recent_colors", saved.toString()).apply();
+        refreshColorHistory();
+    }
+
+    private void refreshColorHistory() {
+        if (colorHistoryGrid == null) return; colorHistoryGrid.removeAllViews();
+        for (int color : recentColors) {
+            Button swatch = new Button(this); swatch.setTag(color); swatch.setPadding(0,0,0,0); swatch.setOnClickListener(v -> { setBrushColor(color); markSelectedColor(colorHistoryGrid, color); });
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams(); params.width = dp(42); params.height = dp(42); params.setMargins(dp(3), dp(3), dp(3), dp(3));
+            colorHistoryGrid.addView(swatch, params);
+        }
+        markSelectedColor(colorHistoryGrid, canvasView.brush().color);
     }
 
     private void addSlider(LinearLayout panel, String title, int max, int initial, ProgressAction action, ProgressLabel valueLabel) {
@@ -995,7 +1454,7 @@ public final class MainActivity extends Activity {
                 if (brushPreview != null) brushPreview.invalidate();
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) { }
-            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { canvasView.saveBrushSettings(); }
         });
         panel.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)));
     }
@@ -1004,7 +1463,8 @@ public final class MainActivity extends Activity {
         Button button = new Button(this);
         button.setText(label); button.setTextColor(TEXT); button.setTextSize(12); button.setAllCaps(false);
         button.setPadding(dp(7), 0, dp(7), 0); button.setBackground(makeRounded(Color.rgb(49, 53, 68), 9));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(86), dp(40));
+        button.setOnTouchListener((v, event) -> { if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) { v.animate().scaleX(.95f).scaleY(.95f).setDuration(60).start(); v.setAlpha(.78f); } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP || event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) { v.animate().scaleX(1f).scaleY(1f).setDuration(80).start(); v.setAlpha(1f); } return false; });
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(80), dp(36));
         params.setMargins(dp(3), 0, dp(3), 0); button.setLayoutParams(params); return button;
     }
 

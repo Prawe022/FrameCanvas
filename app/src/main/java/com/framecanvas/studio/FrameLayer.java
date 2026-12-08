@@ -1,18 +1,49 @@
 package com.framecanvas.studio;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
+
+import java.io.File;
 
 public final class FrameLayer {
     public String name;
-    public Bitmap bitmap;
     public boolean visible = true;
     public boolean locked;
     public int opacity = 255;
+    private final int width;
+    private final int height;
+    private Bitmap bitmap;
+    private File cacheFile;
+    private boolean dirty;
 
     public FrameLayer(String name, int width, int height) {
         this.name = name;
-        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        this.width = width;
+        this.height = height;
+    }
+
+    public Bitmap bitmap() {
+        if (bitmap == null) {
+            bitmap = FrameDiskCache.read(cacheFile, width, height);
+            if (bitmap == null) bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        }
+        return bitmap;
+    }
+
+    public Bitmap editBitmap() { dirty = true; return bitmap(); }
+    public boolean hasPixels() { return bitmap != null || (cacheFile != null && cacheFile.isFile()); }
+
+    public Bitmap thumbnailBitmap(int targetWidth,int targetHeight){Bitmap source=bitmap;boolean temporary=false;if(source==null&&cacheFile!=null&&cacheFile.isFile()){BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeFile(cacheFile.getAbsolutePath(),bounds);int sample=1;while(bounds.outWidth/sample>targetWidth*2||bounds.outHeight/sample>targetHeight*2)sample*=2;BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=Math.max(1,sample);options.inPreferredConfig=Bitmap.Config.ARGB_8888;source=BitmapFactory.decodeFile(cacheFile.getAbsolutePath(),options);temporary=true;}Bitmap output=Bitmap.createBitmap(targetWidth,targetHeight,Bitmap.Config.ARGB_8888);if(source!=null){float scale=Math.min((float)targetWidth/source.getWidth(),(float)targetHeight/source.getHeight());float width=source.getWidth()*scale,height=source.getHeight()*scale;Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);paint.setAlpha(opacity);new Canvas(output).drawBitmap(source,null,new RectF((targetWidth-width)/2f,(targetHeight-height)/2f,(targetWidth+width)/2f,(targetHeight+height)/2f),paint);}if(temporary&&source!=null&&!source.isRecycled())source.recycle();return output;}
+
+    public void setBitmap(Bitmap value) {
+        if (bitmap != null && bitmap != value && !bitmap.isRecycled()) bitmap.recycle();
+        FrameDiskCache.delete(cacheFile);
+        cacheFile = null;
+        bitmap = value;
+        dirty = true;
     }
 
     public FrameLayer duplicate() {
@@ -22,15 +53,33 @@ public final class FrameLayer {
     }
 
     public FrameLayer copy() {
-        FrameLayer copy = new FrameLayer(name, bitmap.getWidth(), bitmap.getHeight());
+        cacheAndRelease();
+        FrameLayer copy = new FrameLayer(name, width, height);
         copy.visible = visible;
         copy.locked = locked;
         copy.opacity = opacity;
-        new Canvas(copy.bitmap).drawBitmap(bitmap, 0, 0, null);
+        copy.cacheFile = FrameDiskCache.copy(cacheFile);
         return copy;
+    }
+
+    public void cacheAndRelease() {
+        if (bitmap == null) return;
+        if (dirty) {
+            try {
+                File replacement = FrameDiskCache.write(bitmap);
+                FrameDiskCache.delete(cacheFile);
+                cacheFile = replacement;
+                dirty = false;
+            } catch (Exception e) { throw new IllegalStateException(e); }
+        }
+        if (!bitmap.isRecycled()) bitmap.recycle();
+        bitmap = null;
     }
 
     public void recycle() {
         if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+        bitmap = null;
+        FrameDiskCache.delete(cacheFile);
+        cacheFile = null;
     }
 }

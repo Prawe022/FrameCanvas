@@ -1,0 +1,65 @@
+package com.framecanvas.studio;
+
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Movie;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.UUID;
+
+/** One original GIF shared by all frames; pixels are decoded only when a frame is viewed/exported. */
+public final class GifFrameSource {
+    public static final class Shared {
+        final File file;
+        final String id;
+        byte[] bytes;
+        Movie movie;
+        Shared(File file, String id) { this.file = file; this.id = id; }
+    }
+
+    private final Shared shared;
+    private final int timeMs;
+
+    private GifFrameSource(Shared shared, int timeMs) { this.shared = shared; this.timeMs = timeMs; }
+
+    public static Shared create(byte[] bytes, Movie decodedMovie) throws IOException {
+        File file = FrameDiskCache.writeSource(bytes, ".gif");
+        Shared shared = new Shared(file, UUID.randomUUID().toString());
+        shared.bytes = bytes;
+        shared.movie = decodedMovie != null ? decodedMovie : Movie.decodeByteArray(bytes, 0, bytes.length);
+        if (shared.movie == null) throw new IOException("GIF 无法解析");
+        return shared;
+    }
+
+    public static Shared open(File file, String id) { return new Shared(file, id); }
+    public static GifFrameSource at(Shared shared, int timeMs) { return new GifFrameSource(shared, timeMs); }
+    public String id() { return shared.id; }
+    public File file() { return shared.file; }
+    public int timeMs() { return timeMs; }
+
+    public Bitmap render(int width, int height) {
+        synchronized (shared) {
+            ensureMovie();
+            Bitmap result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(result); canvas.drawColor(Color.WHITE);
+            shared.movie.setTime(timeMs); shared.movie.draw(canvas, 0, 0);
+            return result;
+        }
+    }
+
+    private void ensureMovie() {
+        if (shared.movie != null) return;
+        try (FileInputStream input = new FileInputStream(shared.file)) {
+            long length = shared.file.length();
+            if (length > Integer.MAX_VALUE) throw new IOException("GIF 文件过大");
+            byte[] data = new byte[(int) length];
+            int offset = 0, count;
+            while (offset < data.length && (count = input.read(data, offset, data.length - offset)) > 0) offset += count;
+            shared.bytes = data; shared.movie = Movie.decodeByteArray(data, 0, data.length);
+            if (shared.movie == null) throw new IOException("GIF 缓存无法解析");
+        } catch (IOException e) { throw new IllegalStateException(e); }
+    }
+}

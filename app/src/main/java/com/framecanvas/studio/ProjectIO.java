@@ -8,6 +8,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -21,9 +23,9 @@ import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 public final class ProjectIO {
-    private static final int MAX_FRAMES = 240;
+    private static final int MAX_FRAMES = 10000;
     private static final int MAX_LAYERS = 32;
-    private static final int MAX_ENTRY_BYTES = 64 * 1024 * 1024;
+    private static final int MAX_ENTRY_BYTES = 512 * 1024 * 1024;
 
     private ProjectIO() { }
 
@@ -59,13 +61,19 @@ public final class ProjectIO {
         manifest.put("loopStart", loopStart);
         manifest.put("loopEnd", loopEnd);
         JSONArray frameArray = new JSONArray();
+        Map<String, File> gifSources = new HashMap<>();
 
         for (int i = 0; i < frames.size(); i++) {
             AnimationFrame frame = frames.get(i);
             JSONObject frameJson = new JSONObject();
             frameJson.put("durationMs", frame.durationMs);
             frameJson.put("selectedLayer", frame.selectedLayer);
-            frameJson.put("reference", frame.reference == null ? JSONObject.NULL : "reference/" + i + ".png");
+            GifFrameSource gifSource = frame.gifSource();
+            if (gifSource != null) {
+                String sourcePath = "sources/" + gifSource.id() + ".gif";
+                frameJson.put("gifSource", sourcePath); frameJson.put("gifTimeMs", gifSource.timeMs());
+                frameJson.put("reference", JSONObject.NULL); gifSources.put(sourcePath, gifSource.file());
+            } else frameJson.put("reference", frame.hasReference() ? "reference/" + i + ".png" : JSONObject.NULL);
             JSONArray layers = new JSONArray();
             for (int j = 0; j < frame.layers.size(); j++) {
                 FrameLayer layer = frame.layers.get(j);
@@ -74,7 +82,7 @@ public final class ProjectIO {
                 layerJson.put("visible", layer.visible);
                 layerJson.put("locked", layer.locked);
                 layerJson.put("opacity", layer.opacity);
-                layerJson.put("image", "layers/" + i + "/" + j + ".png");
+                layerJson.put("image", layer.hasPixels() ? "layers/" + i + "/" + j + ".png" : JSONObject.NULL);
                 layers.put(layerJson);
             }
             frameJson.put("layers", layers);
@@ -86,12 +94,14 @@ public final class ProjectIO {
             zip.putNextEntry(new ZipEntry("project.json"));
             zip.write(manifest.toString().getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
+            for (Map.Entry<String, File> source : gifSources.entrySet()) writeFile(zip, source.getKey(), source.getValue());
             for (int i = 0; i < frames.size(); i++) {
                 AnimationFrame frame = frames.get(i);
-                if (frame.reference != null) writeBitmap(zip, "reference/" + i + ".png", frame.reference);
+                if (frame.gifSource() == null && frame.hasReference()) writeBitmap(zip, "reference/" + i + ".png", frame.referenceBitmap());
                 for (int j = 0; j < frame.layers.size(); j++) {
-                    writeBitmap(zip, "layers/" + i + "/" + j + ".png", frame.layers.get(j).bitmap);
+                    if (frame.layers.get(j).hasPixels()) writeBitmap(zip, "layers/" + i + "/" + j + ".png", frame.layers.get(j).bitmap());
                 }
+                frame.cacheAndRelease();
             }
             zip.finish();
         }
@@ -117,6 +127,7 @@ public final class ProjectIO {
         if (frameArray.length() < 1 || frameArray.length() > MAX_FRAMES) throw new IOException("工程帧数超出范围");
 
         List<AnimationFrame> frames = new ArrayList<>();
+        Map<String, GifFrameSource.Shared> gifSources = new HashMap<>();
         try {
             for (int i = 0; i < frameArray.length(); i++) {
                 JSONObject frameJson = frameArray.getJSONObject(i);
@@ -126,14 +137,24 @@ public final class ProjectIO {
                 frame.layers.get(0).recycle();
                 frame.layers.clear();
                 frame.durationMs = Math.max(20, Math.min(10_000, frameJson.optInt("durationMs", 83)));
-                String referenceName = frameJson.optString("reference", "");
-                if (!referenceName.isEmpty()) frame.reference = decode(entries.get(referenceName), width, height);
+                String referenceName = frameJson.isNull("reference") ? "" : frameJson.optString("reference", "");
+                String gifName = frameJson.isNull("gifSource") ? "" : frameJson.optString("gifSource", "");
+                if (!gifName.isEmpty()) {
+                    GifFrameSource.Shared shared = gifSources.get(gifName);
+                    if (shared == null) {
+                        byte[] sourceBytes = entries.get(gifName);
+                        if (sourceBytes == null) throw new IOException("GIF 源文件丢失");
+                        File sourceFile = FrameDiskCache.writeSource(sourceBytes, ".gif");
+                        shared = GifFrameSource.open(sourceFile, gifName.replace("sources/", "").replace(".gif", ""));
+                        gifSources.put(gifName, shared);
+                    }
+                    frame.setGifSource(GifFrameSource.at(shared, frameJson.optInt("gifTimeMs", 0)));
+                } else if (!referenceName.isEmpty()) frame.setReference(decode(entries.get(referenceName), width, height));
                 for (int j = 0; j < layerArray.length(); j++) {
                     JSONObject layerJson = layerArray.getJSONObject(j);
                     FrameLayer layer = new FrameLayer(layerJson.optString("name", "图层 " + (j + 1)), width, height);
-                    Bitmap decoded = decode(entries.get(layerJson.getString("image")), width, height);
-                    layer.bitmap.recycle();
-                    layer.bitmap = decoded;
+                    String imageName = layerJson.isNull("image") ? "" : layerJson.optString("image", "");
+                    if (!imageName.isEmpty()) layer.setBitmap(decode(entries.get(imageName), width, height));
                     layer.visible = layerJson.optBoolean("visible", true);
                     layer.locked = layerJson.optBoolean("locked", false);
                     layer.opacity = Math.max(0, Math.min(255, layerJson.optInt("opacity", 255)));
@@ -159,6 +180,15 @@ public final class ProjectIO {
     private static void writeBitmap(ZipOutputStream zip, String path, Bitmap bitmap) throws IOException {
         zip.putNextEntry(new ZipEntry(path));
         if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("PNG 写入失败");
+        zip.closeEntry();
+    }
+
+    private static void writeFile(ZipOutputStream zip, String path, File file) throws IOException {
+        zip.putNextEntry(new ZipEntry(path));
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[64 * 1024]; int count;
+            while ((count = input.read(buffer)) >= 0) zip.write(buffer, 0, count);
+        }
         zip.closeEntry();
     }
 

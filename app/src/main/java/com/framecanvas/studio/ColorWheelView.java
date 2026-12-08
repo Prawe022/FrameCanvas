@@ -98,6 +98,7 @@ public final class ColorWheelView extends View {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) getParent().requestDisallowInterceptTouchEvent(true);
         float x = event.getX();
         float y = event.getY();
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
@@ -113,6 +114,7 @@ public final class ColorWheelView extends View {
         if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
             updateFromTouch(x, y, true);
             activeRegion = 0;
+            getParent().requestDisallowInterceptTouchEvent(false);
             return true;
         }
         return true;
