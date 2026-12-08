@@ -61,9 +61,24 @@ public final class GifFrameSource {
             ensureMovie();
             Bitmap result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(result); canvas.drawColor(Color.WHITE);
-            shared.movie.setTime(timeMs); shared.movie.draw(canvas, 0, 0);
+            drawScaled(canvas,width,height);
             return result;
         }
+    }
+
+    public Bitmap renderPreview(int width,int height) {
+        synchronized (shared) {
+            ensureMovie();
+            Bitmap result=Bitmap.createBitmap(width,height,Bitmap.Config.RGB_565);
+            Canvas canvas=new Canvas(result);canvas.drawColor(Color.WHITE);drawScaled(canvas,width,height);return result;
+        }
+    }
+
+    private void drawScaled(Canvas canvas,int width,int height){
+        int sourceWidth=Math.max(1,shared.movie.width()),sourceHeight=Math.max(1,shared.movie.height());
+        float scale=Math.min((float)width/sourceWidth,(float)height/sourceHeight);
+        canvas.save();canvas.translate((width-sourceWidth*scale)/2f,(height-sourceHeight*scale)/2f);canvas.scale(scale,scale);
+        shared.movie.setTime(timeMs);shared.movie.draw(canvas,0,0);canvas.restore();
     }
 
     private void ensureMovie() {

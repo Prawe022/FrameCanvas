@@ -66,7 +66,12 @@ public final class AnimationFrame {
             boolean drawingEmpty = true;
             for (FrameLayer layer : layers) if (layer.hasPixels()) { drawingEmpty = false; break; }
             if (gifSource != null && drawingEmpty) {
-                Bitmap source = gifSource.render(width, height); preview = scaledPreview(source); source.recycle();
+                preview = gifSource.renderPreview(106,82);
+            } else if (!hasReference()) {
+                Bitmap small=Bitmap.createBitmap(106,82,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(small);canvas.drawColor(Color.WHITE);
+                Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+                for(FrameLayer layer:layers){if(!layer.visible||!layer.hasPixels())continue;Bitmap thumb=layer.safeThumbnailBitmap(106,82);paint.setAlpha(layer.opacity);canvas.drawBitmap(thumb,0,0,paint);thumb.recycle();}
+                preview=small.copy(Bitmap.Config.RGB_565,false);small.recycle();
             } else {
                 Bitmap composite = composite(Color.WHITE);
                 preview = scaledPreview(composite); composite.recycle(); cacheAndRelease();

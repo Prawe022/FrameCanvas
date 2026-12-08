@@ -800,7 +800,7 @@ public final class MainActivity extends Activity {
         actions.setColumnCount(4);
         addTimelineAction(actions, "+ 空白", v -> { recordGlobalChange(); canvasView.addBlankFrame(defaultDuration()); loopEnd++; refreshTimeline(); scheduleAutosave(); });
         addTimelineAction(actions, "绘画→下帧", v -> copyDrawingToNext());
-        addTimelineAction(actions, "删除", v -> deleteCurrentTrackFrame());
+        addTimelineAction(actions, "删除", v -> { thumbnailGeneration++; deleteCurrentTrackFrame(); });
         addTimelineAction(actions, "帧时长", v -> showDurationDialog());
         addTimelineAction(actions, "← 移帧", v -> moveFrameAndShow(-1));
         addTimelineAction(actions, "移帧 →", v -> moveFrameAndShow(1));
