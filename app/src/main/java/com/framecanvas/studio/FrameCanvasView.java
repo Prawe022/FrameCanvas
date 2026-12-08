@@ -283,12 +283,12 @@ public final class FrameCanvasView extends View {
         invalidate();
     }
 
-    public void moveCurrentFrame(int direction) {
+    public boolean moveCurrentFrame(int direction) {
         int target = currentIndex + direction;
-        if (target < 0 || target >= frames.size()) return;
+        if (target < 0 || target >= frames.size()) return false;
         AnimationFrame moving = frames.remove(currentIndex);
         frames.add(target, moving);
-        selectFrame(target);
+        currentIndex=target;current=moving;invalidate();return true;
     }
 
     public void addLayer() { current.addLayer(); notifyFrameChanged(); }

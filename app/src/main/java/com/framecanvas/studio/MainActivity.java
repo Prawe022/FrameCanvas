@@ -916,11 +916,12 @@ public final class MainActivity extends Activity {
 
     private void moveFrameAndShow(int direction) {
         int oldIndex=canvasView.currentIndex();
-        canvasView.moveCurrentFrame(direction);
+        if(!canvasView.moveCurrentFrame(direction)){toast(direction<0?"已经是第一帧":"已经是最后一帧");return;}
         int newIndex=canvasView.currentIndex();
+        thumbnailGeneration++;
         if(oldIndex!=newIndex&&timelineItems.size()==canvasView.frames().size()){
             LinearLayout item=timelineItems.remove(oldIndex);timelineStrip.removeView(item);timelineItems.add(newIndex,item);timelineStrip.addView(item,newIndex);rebindTimelineItemActions();
-        }
+        }else refreshTimeline();
         updateTimelineSelection();refreshLayers();canvasView.invalidate();updateTimelineScrollRange();keepCurrentFrameVisible(false);scheduleAutosave();
     }
 
