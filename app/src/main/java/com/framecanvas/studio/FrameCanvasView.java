@@ -236,12 +236,25 @@ public final class FrameCanvasView extends View {
     }
 
     public void selectFrame(int index) {
+        selectFrame(index, true);
+    }
+
+    public void selectFrameSilently(int index) {
+        selectFrame(index, false);
+    }
+
+    private void selectFrame(int index, boolean notifyListener) {
         if (frames.isEmpty()) return;
-        if (current != null && current != frames.get(Math.max(0, Math.min(index, frames.size() - 1)))) current.cacheAndRelease();
-        currentIndex = Math.max(0, Math.min(index, frames.size() - 1));
+        int target = Math.max(0, Math.min(index, frames.size() - 1));
+        if (currentIndex == target && current == frames.get(target)) {
+            invalidate();
+            return;
+        }
+        if (current != null && current != frames.get(target)) current.cacheAndRelease();
+        currentIndex = target;
         current = frames.get(currentIndex);
         invalidate();
-        if (listener != null) listener.onFrameChanged();
+        if (notifyListener && listener != null) listener.onFrameChanged();
     }
 
     public void addBlankFrame(int durationMs) {

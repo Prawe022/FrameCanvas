@@ -915,17 +915,17 @@ public final class MainActivity extends Activity {
     }
 
     private void moveFrameAndShow(int direction) {
-        int oldIndex=canvasView.currentIndex();
-        if(!canvasView.moveCurrentFrame(direction)){toast(direction<0?"已经是第一帧":"已经是最后一帧");return;}
-        int newIndex=canvasView.currentIndex();
-        thumbnailGeneration++;
-        if(oldIndex!=newIndex&&timelineItems.size()==canvasView.frames().size()){
-            LinearLayout item=timelineItems.remove(oldIndex);timelineStrip.removeView(item);timelineItems.add(newIndex,item);timelineStrip.addView(item,newIndex);rebindTimelineItemActions();
-        }else refreshTimeline();
-        updateTimelineSelection();refreshLayers();canvasView.invalidate();updateTimelineScrollRange();keepCurrentFrameVisible(false);scheduleAutosave();
+        int target=canvasView.currentIndex()+direction;
+        if(target<0||target>=canvasView.frames().size()){toast(direction<0?"已经是第一帧":"已经是最后一帧");return;}
+        selectFrame(target);
+        canvasView.invalidate();
+        keepCurrentFrameVisible(false);
+        scheduleAutosave();
     }
 
-    private void rebindTimelineItemActions(){for(LinearLayout item:timelineItems){item.setOnClickListener(v->selectFrame(timelineItems.indexOf(item)));item.setOnLongClickListener(v->{selectFrame(timelineItems.indexOf(item));showDurationDialog();return true;});}}
+    private void selectTimelineItem(LinearLayout item){int index=timelineItems.indexOf(item);if(index>=0&&index<canvasView.frames().size())selectFrame(index);}
+
+    private void rebindTimelineItemActions(){for(LinearLayout item:timelineItems){item.setOnClickListener(v->selectTimelineItem(item));item.setOnLongClickListener(v->{selectTimelineItem(item);showDurationDialog();return true;});}}
 
     private void strokeUndo() {
         if (!canvasView.undo()) toast("当前图层没有可撤销的笔画");
@@ -992,8 +992,8 @@ public final class MainActivity extends Activity {
             TextView number = text((i + 1) + " · " + frames.get(i).durationMs + "ms", 11, TEXT);
             number.setGravity(Gravity.CENTER);
             item.addView(number, new LinearLayout.LayoutParams(dp(106), dp(30)));
-            item.setOnClickListener(v -> selectFrame(timelineItems.indexOf(item)));
-            item.setOnLongClickListener(v -> { selectFrame(timelineItems.indexOf(item)); showDurationDialog(); return true; });
+            item.setOnClickListener(v -> selectTimelineItem(item));
+            item.setOnLongClickListener(v -> { selectTimelineItem(item); showDurationDialog(); return true; });
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(118), dp(112));
             params.setMargins(dp(3), 0, dp(3), 0);
             timelineStrip.addView(item, params);
@@ -1052,7 +1052,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void selectFrame(int index) { canvasView.selectFrame(index); canvasView.currentFrame().selectedLayer=Math.min(selectedTrackIndex,canvasView.currentFrame().layers.size()-1); updateTimelineSelection(); refreshLayers(); updateActiveTrackButton(); if (playing) keepCurrentFrameVisible(); }
+    private void selectFrame(int index) { if(index<0||index>=canvasView.frames().size())return;canvasView.selectFrameSilently(index); canvasView.currentFrame().selectedLayer=Math.min(selectedTrackIndex,canvasView.currentFrame().layers.size()-1); canvasView.invalidate();updateTimelineSelection(); refreshLayers(); updateActiveTrackButton(); if (playing) keepCurrentFrameVisible(); }
 
     private void keepCurrentFrameVisible() { keepCurrentFrameVisible(true); }
     private void keepCurrentFrameVisible(boolean smooth) {
