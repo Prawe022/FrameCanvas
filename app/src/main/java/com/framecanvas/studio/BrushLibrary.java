@@ -28,6 +28,7 @@ public final class BrushLibrary {
         appContext = context.getApplicationContext();
         preferences = context.getSharedPreferences("brush_settings", Context.MODE_PRIVATE);
         loadBundled(context);
+        addCoreAnalyticBrushes();
         presets.addAll(BrushPackIO.loadInstalled(appContext));
         if (presets.isEmpty()) addFallbacks();
         for (BrushSettings brush : presets) defaults.put(brush.presetName, brush.copyValues());
@@ -143,6 +144,15 @@ public final class BrushLibrary {
     private int find(String name) {
         for (int i = 0; i < presets.size(); i++) if (name.equals(presets.get(i).presetName)) return i;
         return 0;
+    }
+
+    private void addCoreAnalyticBrushes() {
+        if (!containsName("单线笔")) {
+            BrushSettings monoline=new BrushSettings();monoline.presetName="单线笔";monoline.type=BrushSettings.Type.INKING;monoline.tipShape=BrushSettings.TipShape.ROUND;monoline.size=12f;monoline.hardness=1f;monoline.flow=1f;monoline.opacity=1f;monoline.spacing=.06f;monoline.smoothing=.28f;monoline.pressureSize=.03f;monoline.pressureOpacity=0f;presets.add(monoline);
+        }
+        if (!containsName("技术针管笔")) {
+            BrushSettings technical=new BrushSettings();technical.presetName="技术针管笔";technical.type=BrushSettings.Type.INKING;technical.tipShape=BrushSettings.TipShape.ROUND;technical.size=3f;technical.hardness=1f;technical.flow=1f;technical.opacity=1f;technical.spacing=.045f;technical.smoothing=.42f;technical.pressureSize=.08f;technical.pressureOpacity=0f;presets.add(technical);
+        }
     }
 
     private static void applyStyle(String file, BrushSettings brush) {

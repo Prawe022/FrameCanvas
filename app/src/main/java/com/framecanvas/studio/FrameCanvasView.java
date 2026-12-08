@@ -40,6 +40,9 @@ public final class FrameCanvasView extends View {
     private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final StampBrushEngine brushEngine = new StampBrushEngine();
+    private final BitmapFallbackRenderer analyticRenderer = new BitmapFallbackRenderer();
+    private final StrokePoint rendererPoint = new StrokePoint();
+    private BrushRenderer activeRenderer;
     private final Matrix canvasToView = new Matrix();
     private final Matrix viewToCanvas = new Matrix();
     private final RectF destination = new RectF();
@@ -52,6 +55,9 @@ public final class FrameCanvasView extends View {
     private float lastX;
     private float lastY;
     private float lastPressure = 1f;
+    private float lastTilt;
+    private float lastOrientation;
+    private long lastPointTime;
     private boolean drawing;
     private boolean transforming;
     private boolean onionSkin = true;
@@ -135,6 +141,7 @@ public final class FrameCanvasView extends View {
         current = frames.get(0);
         brushLibrary = new BrushLibrary(getContext());
         brushEngine.prepare(brushLibrary.current());
+        analyticRenderer.initialize();
         for (int i=0;i<ShapeType.values().length;i++) { shapeColors[i]=Color.rgb(35,35,42); shapeWidths[i]=12f; shapeOpacities[i]=1f; shapeCornerRadii[i]=36f; }
     }
 
@@ -504,7 +511,7 @@ public final class FrameCanvasView extends View {
         if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2) {
             if (drawing) {
                 if (drawingToolType == MotionEvent.TOOL_TYPE_STYLUS || drawingToolType == MotionEvent.TOOL_TYPE_ERASER) return true;
-                brushEngine.cancel(); drawing = false; current.undo(); current.invalidatePreview(); invalidate();
+                if(activeRenderer!=null){activeRenderer.cancelStroke();activeRenderer=null;}else brushEngine.cancel(); drawing = false; current.undo(); current.invalidatePreview(); invalidate();
             }
             beginTransform(event);
             return true;
@@ -542,7 +549,9 @@ public final class FrameCanvasView extends View {
                 lastX = x;
                 lastY = y;
                 lastPressure = event.getPressure();
-                brushEngine.begin(new Canvas(current.currentLayer().editBitmap()),brush(),x,y,event.getPressure(),event.getAxisValue(MotionEvent.AXIS_TILT),event.getAxisValue(MotionEvent.AXIS_ORIENTATION));
+                lastTilt=event.getAxisValue(MotionEvent.AXIS_TILT);lastOrientation=event.getAxisValue(MotionEvent.AXIS_ORIENTATION);lastPointTime=event.getEventTime();
+                if(useAnalyticRenderer(brush())){activeRenderer=analyticRenderer;activeRenderer.setTarget(current.currentLayer().editBitmap());activeRenderer.importBrush(BrushPreset.from(brush()));activeRenderer.beginStroke(rendererPoint.set(x,y,lastPressure,lastTilt,lastOrientation,lastPointTime));}
+                else{activeRenderer=null;brushEngine.begin(new Canvas(current.currentLayer().editBitmap()),brush(),x,y,lastPressure,lastTilt,lastOrientation);}
                 invalidate();
                 return true;
             case MotionEvent.ACTION_MOVE:
@@ -556,15 +565,17 @@ public final class FrameCanvasView extends View {
                 for (int i = 0; i < history; i++) {
                     float[] old = {event.getHistoricalX(i), event.getHistoricalY(i)};
                     viewToCanvas.mapPoints(old);
-                    brushEngine.move(old[0],old[1],event.getHistoricalPressure(i),event.getHistoricalAxisValue(MotionEvent.AXIS_TILT,i),event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION,i));
+                    float historicalPressure=event.getHistoricalPressure(i),historicalTilt=event.getHistoricalAxisValue(MotionEvent.AXIS_TILT,i),historicalOrientation=event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION,i);long historicalTime=event.getHistoricalEventTime(i);
+                    if(activeRenderer!=null)activeRenderer.addPoint(rendererPoint.set(old[0],old[1],historicalPressure,historicalTilt,historicalOrientation,historicalTime));else brushEngine.move(old[0],old[1],historicalPressure,historicalTilt,historicalOrientation);
                     lastX = old[0];
                     lastY = old[1];
-                    lastPressure = event.getHistoricalPressure(i);
+                    lastPressure = historicalPressure;lastTilt=historicalTilt;lastOrientation=historicalOrientation;lastPointTime=historicalTime;
                 }
-                brushEngine.move(x,y,event.getPressure(),event.getAxisValue(MotionEvent.AXIS_TILT),event.getAxisValue(MotionEvent.AXIS_ORIENTATION));
+                float moveTilt=event.getAxisValue(MotionEvent.AXIS_TILT),moveOrientation=event.getAxisValue(MotionEvent.AXIS_ORIENTATION);
+                if(activeRenderer!=null)activeRenderer.addPoint(rendererPoint.set(x,y,event.getPressure(),moveTilt,moveOrientation,event.getEventTime()));else brushEngine.move(x,y,event.getPressure(),moveTilt,moveOrientation);
                 lastX = x;
                 lastY = y;
-                lastPressure = event.getPressure();
+                lastPressure = event.getPressure();lastTilt=moveTilt;lastOrientation=moveOrientation;lastPointTime=event.getEventTime();
                 postInvalidateOnAnimation();
                 return true;
             case MotionEvent.ACTION_UP:
@@ -573,7 +584,7 @@ public final class FrameCanvasView extends View {
                     if (inside && listener != null) listener.onColorSampled(sampleColor((int) x, (int) y), true);
                     return true;
                 }
-                if (drawing) { finishStroke(true); return true; }
+                if (drawing) { lastX=x;lastY=y;if(event.getPressure()>.01f)lastPressure=event.getPressure();lastTilt=event.getAxisValue(MotionEvent.AXIS_TILT);lastOrientation=event.getAxisValue(MotionEvent.AXIS_ORIENTATION);lastPointTime=event.getEventTime();finishStroke(true); return true; }
                 break;
         }
         return true;
@@ -886,13 +897,17 @@ public final class FrameCanvasView extends View {
     }
 
     private void finishStroke(boolean notify) {
-        brushEngine.end(lastX, lastY, lastPressure);
+        if(activeRenderer!=null){activeRenderer.endStroke(rendererPoint.set(lastX,lastY,lastPressure,lastTilt,lastOrientation,lastPointTime));activeRenderer=null;}else brushEngine.end(lastX, lastY, lastPressure);
         drawing = false;
         lastDrawnFrame = current;
         current.invalidatePreview();
         if (notify && listener != null) listener.onStrokeFinished();
         invalidate();
     }
+
+    private static boolean useAnalyticRenderer(BrushSettings brush){return brush.type==BrushSettings.Type.ERASER||(brush.type==BrushSettings.Type.INKING&&(brush.tipShape==BrushSettings.TipShape.ROUND||brush.tipShape==BrushSettings.TipShape.POINTED));}
+
+    @Override protected void onDetachedFromWindow(){if(activeRenderer!=null)activeRenderer.cancelStroke();analyticRenderer.release();super.onDetachedFromWindow();}
 
     private int sampleColor(int x, int y) {
         x = Math.max(0, Math.min(canvasWidth() - 1, x));
