@@ -15,7 +15,7 @@ import java.util.Map;
 
 /** Independent, in-memory brush presets backed by the bundled CC0 MyPaint set. */
 public final class BrushLibrary {
-    private static final List<String> CURATED=Arrays.asList("pen.myb","pointy_ink.myb","pencil.myb","charcoal.myb","calligraphy.myb","marker_fat.myb","dry_brush.myb","blur.myb","ink_eraser.myb");
+    private static final List<String> CURATED=Arrays.asList("pen.myb");
     private final List<BrushSettings> presets = new ArrayList<>();
     private final Map<String, BrushSettings> defaults = new HashMap<>();
     private final SharedPreferences preferences;
@@ -112,7 +112,7 @@ public final class BrushLibrary {
 
     private static void applyStyle(String file, BrushSettings brush) {
         brush.scatter=0f;brush.sizeJitter=0f;brush.rotationJitter=0f;brush.grainStrength=0f;brush.grainKind=BrushSettings.GrainKind.NONE;brush.tipShape=BrushSettings.TipShape.ROUND;brush.spacing=Math.min(brush.spacing,.1f);
-        if(file.equals("pen.myb")){brush.type=BrushSettings.Type.INKING;brush.hardness=.94f;brush.flow=.94f;brush.pressureSize=.35f;brush.pressureOpacity=.08f;brush.smoothing=.42f;}
+        if(file.equals("pen.myb")){brush.presetName="硬圆画笔";brush.type=BrushSettings.Type.INKING;brush.tipShape=BrushSettings.TipShape.ROUND;brush.hardness=1f;brush.flow=1f;brush.opacity=1f;brush.spacing=.045f;brush.smoothing=.32f;brush.scatter=0f;brush.sizeJitter=0f;brush.angle=0f;brush.roundness=1f;brush.pressureSize=.82f;brush.pressureOpacity=0f;brush.rotationJitter=0f;brush.followStroke=0f;brush.grainStrength=0f;brush.grainKind=BrushSettings.GrainKind.NONE;}
         else if(file.equals("pointy_ink.myb")){brush.type=BrushSettings.Type.INKING;brush.tipShape=BrushSettings.TipShape.POINTED;brush.hardness=.9f;brush.flow=.9f;brush.pressureSize=1f;brush.pressureOpacity=.22f;brush.spacing=.055f;brush.smoothing=.5f;}
         else if(file.equals("pencil.myb")){brush.type=BrushSettings.Type.PENCIL;brush.tipShape=BrushSettings.TipShape.PENCIL;brush.grainKind=BrushSettings.GrainKind.PAPER;brush.grainStrength=.82f;brush.grainScale=.72f;brush.grainMode=BrushSettings.GrainMode.TEXTURIZED;brush.flow=.5f;brush.opacity=.9f;brush.hardness=.72f;brush.pressureSize=.18f;brush.pressureOpacity=.92f;brush.tiltInfluence=.62f;brush.spacing=.07f;}
         else if(file.equals("charcoal.myb")){brush.type=BrushSettings.Type.TEXTURE;brush.tipShape=BrushSettings.TipShape.CHARCOAL;brush.grainKind=BrushSettings.GrainKind.CHARCOAL;brush.grainStrength=.88f;brush.grainScale=1.35f;brush.flow=.68f;brush.hardness=.58f;brush.pressureSize=.35f;brush.pressureOpacity=.78f;brush.rotationJitter=.16f;brush.spacing=.09f;}
