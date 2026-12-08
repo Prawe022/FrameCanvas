@@ -1480,38 +1480,56 @@ public final class MainActivity extends Activity {
     }
 
     private void importVideo(Uri uri, MediaImportOptions options) {
-        setBusy(true, "正在导入全部视频帧…");
-        showImportProgress("正在读取视频…", 2);
+        setBusy(true, "正在高速导入视频…");
+        showImportProgress("正在启动硬件视频解码…", 2);
         new Thread(() -> {
             List<AnimationFrame> imported = new ArrayList<>();
             MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            ExecutorService cacheWorkers=Executors.newFixedThreadPool(Math.min(2,Math.max(1,Runtime.getRuntime().availableProcessors()-1)));
+            List<java.util.concurrent.Future<?>> pendingWrites=new ArrayList<>();
             try (ParcelFileDescriptor file = getContentResolver().openFileDescriptor(uri, "r")) {
                 if (file == null) throw new IllegalStateException("无法读取视频");
                 retriever.setDataSource(file.getFileDescriptor());
                 String durationValue = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
                 long durationMs = durationValue == null ? 0 : Long.parseLong(durationValue);
                 if (durationMs <= 0) throw new IllegalArgumentException("无法取得视频时长");
-                Bitmap first = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST);
-                if (first == null) throw new IllegalArgumentException("视频中没有可读取的画面");
                 int width = options.width, height = options.height;
                 int count = Math.max(1,(int)Math.ceil(durationMs*options.fps/1000d));
                 for (int i = 0; i < count; i++) {
                     long timeUs = Math.min(durationMs * 1000L - 1, (long) i * durationMs * 1000L / count);
-                    Bitmap source;try{source=i==0?first:retriever.getFrameAtTime(Math.max(0,timeUs),MediaMetadataRetriever.OPTION_CLOSEST);}catch(RuntimeException decodeError){continue;}
+                    Bitmap source;try{source=decodeVideoFrame(retriever,Math.max(0,timeUs),options,width,height);}catch(RuntimeException decodeError){continue;}
                     if (source == null) continue;
                     Bitmap oriented=orientVideoFrame(source,options);
                     if(oriented!=source)source.recycle();
                     Bitmap scaled = scaleBitmapToFit(oriented, width, height);
                     Bitmap reference=scaled;if(scaled!=oriented)oriented.recycle();
                     AnimationFrame frame = new AnimationFrame(width, height);
-                    frame.durationMs = Math.max(10,Math.round(1000f/options.fps)); frame.setReference(reference,false); frame.cacheAndRelease(); imported.add(frame);
-                    if (i % Math.max(1, count / 50) == 0) updateImportProgress("正在导入全部视频帧", 5 + i * 90 / count);
+                    frame.durationMs = Math.max(10,Math.round(1000f/options.fps));frame.setReference(reference,false);imported.add(frame);
+                    pendingWrites.add(cacheWorkers.submit(frame::cacheVideoReferenceAndRelease));
+                    if(pendingWrites.size()>=3)pendingWrites.remove(0).get();
+                    if (i % Math.max(1, count / 50) == 0) updateImportProgress("硬件解码并行无损缓存", 5 + i * 90 / count);
                 }
+                for(java.util.concurrent.Future<?> write:pendingWrites)write.get();
                 if (imported.isEmpty()) throw new IllegalArgumentException("视频中没有可读取的画面");
                 runOnUiThread(() -> { fps=options.fps; acceptImported(imported, "已导入 " + imported.size() + " 个视频帧"); });
-            } catch (Exception e) { ProjectIO.recycle(imported); runOnUiThread(() -> failBusy("视频导入失败：" + safeMessage(e))); }
-            finally { try { retriever.release(); } catch (Exception ignored) { } }
+            } catch (Exception e) { stopVideoCacheWorkers(cacheWorkers);ProjectIO.recycle(imported);runOnUiThread(() -> failBusy("视频导入失败：" + safeMessage(e))); }
+            finally { stopVideoCacheWorkers(cacheWorkers);try { retriever.release(); } catch (Exception ignored) { } }
         }, "video-import").start();
+    }
+
+    private static Bitmap decodeVideoFrame(MediaMetadataRetriever retriever,long timeUs,MediaImportOptions options,int targetWidth,int targetHeight){
+        if(Build.VERSION.SDK_INT>=27){
+            float scale=Math.min(targetWidth/(float)Math.max(1,options.sourceWidth),targetHeight/(float)Math.max(1,options.sourceHeight));
+            int decodedWidth=Math.max(2,Math.round(options.sourceWidth*scale)),decodedHeight=Math.max(2,Math.round(options.sourceHeight*scale));
+            return retriever.getScaledFrameAtTime(timeUs,MediaMetadataRetriever.OPTION_CLOSEST,decodedWidth,decodedHeight);
+        }
+        return retriever.getFrameAtTime(timeUs,MediaMetadataRetriever.OPTION_CLOSEST);
+    }
+
+    private static void stopVideoCacheWorkers(ExecutorService workers){
+        if(workers==null)return;workers.shutdown();
+        try{if(!workers.awaitTermination(10,java.util.concurrent.TimeUnit.SECONDS))workers.shutdownNow();}
+        catch(InterruptedException interrupted){workers.shutdownNow();Thread.currentThread().interrupt();}
     }
 
     private static Bitmap scaleBitmapToFit(Bitmap source,int width,int height){
@@ -1629,17 +1647,17 @@ public final class MainActivity extends Activity {
 
     private void exportMp4(Uri uri) {
         setBusy(true, "正在编码 MP4…");
-        showImportProgress("正在准备导出 MP4…", 2);
-        List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
+        showImportProgress("正在启动硬件编码器…", 2);
+        List<AnimationFrame> exportFrames = new ArrayList<>(canvasView.frames());
         int exportFps = fps;
         new Thread(() -> {
             try (ParcelFileDescriptor file = getContentResolver().openFileDescriptor(uri, "rw")) {
                 if (file == null) throw new IllegalStateException("无法创建 MP4 文件");
-                Mp4Encoder.encode(file.getFileDescriptor(), copy, exportFps,
-                        p -> updateImportProgress("正在导出 MP4", p));
+                Mp4Encoder.encode(file.getFileDescriptor(), exportFrames, exportFps,
+                        p -> updateImportProgress("正在高速导出 MP4", p));
                 runOnUiThread(() -> { hideImportProgress(); setBusy(false, null); toast("MP4 已保存"); });
             } catch (Exception e) { runOnUiThread(() -> failBusy("MP4 导出失败：" + safeMessage(e))); }
-            finally { ProjectIO.recycle(copy); }
+            finally { runOnUiThread(canvasView::invalidate); }
         }, "mp4-export").start();
     }
 

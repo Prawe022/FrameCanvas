@@ -177,9 +177,17 @@ public final class AnimationFrame {
     }
 
     public synchronized void cacheAndRelease() {
+        cacheAndRelease(false);
+    }
+
+    public synchronized void cacheVideoReferenceAndRelease() {
+        cacheAndRelease(true);
+    }
+
+    private void cacheAndRelease(boolean fastReference) {
         if (reference != null) {
             if (referenceDirty && gifSource == null) {
-                try { File replacement = FrameDiskCache.write(reference); FrameDiskCache.delete(referenceCache); referenceCache = replacement; referenceDirty = false; }
+                try { File replacement = fastReference ? FrameDiskCache.writeFast(reference) : FrameDiskCache.write(reference); FrameDiskCache.delete(referenceCache); referenceCache = replacement; referenceDirty = false; }
                 catch (Exception e) { throw new IllegalStateException(e); }
             }
             if (!reference.isRecycled()) reference.recycle(); reference = null;
