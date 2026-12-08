@@ -125,13 +125,14 @@ public final class AnimationFrame {
 
     public void addLayer() {
         if (layers.size() >= 32) return;
+        checkpointStructure();
         layers.add(selectedLayer + 1, new FrameLayer("图层 " + (layers.size() + 1), width, height));
-        selectedLayer++; clearHistory();
+        selectedLayer++; invalidatePreview();
     }
-    public void duplicateLayer() { if (layers.size() < 32) { layers.add(selectedLayer + 1, currentLayer().duplicate()); selectedLayer++; clearHistory(); } }
+    public void duplicateLayer() { if (layers.size() < 32) { checkpointStructure();layers.add(selectedLayer + 1, currentLayer().duplicate()); selectedLayer++;invalidatePreview(); } }
     public void deleteLayer() {
-        if (layers.size() == 1) { clearLayerWithoutAllocation(0); return; }
-        layers.remove(selectedLayer).recycle(); selectedLayer = Math.min(selectedLayer, layers.size() - 1); clearHistory();
+        if (layers.size() == 1) { checkpointStructure(); layers.get(0).clearWithoutAllocation(); invalidatePreview(); return; }
+        checkpointStructure();layers.remove(selectedLayer).recycle(); selectedLayer = Math.min(selectedLayer, layers.size() - 1);invalidatePreview();
     }
     public synchronized boolean clearLayerWithoutAllocation(int index) {
         if (index < 0 || index >= layers.size()) return false;
@@ -146,8 +147,12 @@ public final class AnimationFrame {
     }
     public void moveLayer(int direction) {
         int target = selectedLayer + direction; if (target < 0 || target >= layers.size()) return;
-        FrameLayer moving = layers.remove(selectedLayer); layers.add(target, moving); selectedLayer = target; clearHistory();
+        checkpointStructure();FrameLayer moving = layers.remove(selectedLayer); layers.add(target, moving); selectedLayer = target;invalidatePreview();
     }
+
+    public boolean mergeLayerDown(){if(selectedLayer<=0||selectedLayer>=layers.size())return false;checkpointStructure();FrameLayer top=layers.get(selectedLayer),bottom=layers.get(selectedLayer-1);Canvas canvas=new Canvas(bottom.editBitmap());Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);paint.setAlpha(top.opacity);canvas.drawBitmap(top.bitmap(),0,0,paint);top.recycle();layers.remove(selectedLayer);selectedLayer--;invalidatePreview();return true;}
+
+    public void checkpointStructure(){undo.push(HistoryState.structure(selectedLayer,layers));while(undo.size()>HISTORY_LIMIT)undo.removeLast().recycle();clearStack(redo);}
 
     public void checkpoint() {
         Bitmap bitmap = currentLayer().bitmap();
@@ -158,6 +163,7 @@ public final class AnimationFrame {
     public boolean canRedo() { return !redo.isEmpty(); }
     public boolean undo() {
         if (undo.isEmpty()) return false; HistoryState previous = undo.pop();
+        if(previous.structure!=null){redo.push(HistoryState.structure(selectedLayer,layers));restoreStructure(previous);previous.recycle();return true;}
         if (previous.layerIndex >= layers.size()) { previous.recycle(); return false; }
         FrameLayer layer = layers.get(previous.layerIndex); Bitmap bitmap = layer.editBitmap();
         redo.push(new HistoryState(previous.layerIndex, bitmap.copy(Bitmap.Config.ARGB_8888, true)));
@@ -166,12 +172,14 @@ public final class AnimationFrame {
     }
     public boolean redo() {
         if (redo.isEmpty()) return false; HistoryState next = redo.pop();
+        if(next.structure!=null){undo.push(HistoryState.structure(selectedLayer,layers));restoreStructure(next);next.recycle();return true;}
         if (next.layerIndex >= layers.size()) { next.recycle(); return false; }
         FrameLayer layer = layers.get(next.layerIndex); Bitmap bitmap = layer.editBitmap();
         undo.push(new HistoryState(next.layerIndex, bitmap.copy(Bitmap.Config.ARGB_8888, true)));
         bitmap.eraseColor(Color.TRANSPARENT); new Canvas(bitmap).drawBitmap(next.bitmap, 0, 0, null);
         selectedLayer = next.layerIndex; next.recycle(); return true;
     }
+    private void restoreStructure(HistoryState state){for(FrameLayer layer:layers)layer.recycle();layers.clear();for(FrameLayer layer:state.structure)layers.add(layer.copy());selectedLayer=Math.max(0,Math.min(state.layerIndex,layers.size()-1));invalidatePreview();}
 
     public Bitmap composite(int backgroundColor) {
         Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888); Canvas canvas = new Canvas(out);
@@ -225,8 +233,10 @@ public final class AnimationFrame {
     }
     private static void clearStack(Deque<HistoryState> stack) { while (!stack.isEmpty()) stack.pop().recycle(); }
     private static final class HistoryState {
-        final int layerIndex; final Bitmap bitmap;
-        HistoryState(int layerIndex, Bitmap bitmap) { this.layerIndex = layerIndex; this.bitmap = bitmap; }
-        void recycle() { if (!bitmap.isRecycled()) bitmap.recycle(); }
+        final int layerIndex; final Bitmap bitmap;final List<FrameLayer> structure;
+        HistoryState(int layerIndex, Bitmap bitmap) { this.layerIndex = layerIndex; this.bitmap = bitmap;this.structure=null; }
+        private HistoryState(int layerIndex,List<FrameLayer> structure){this.layerIndex=layerIndex;this.bitmap=null;this.structure=structure;}
+        static HistoryState structure(int selected,List<FrameLayer> source){List<FrameLayer> copy=new ArrayList<>();for(FrameLayer layer:source)copy.add(layer.copy());return new HistoryState(selected,copy);}
+        void recycle() { if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();if(structure!=null)for(FrameLayer layer:structure)layer.recycle(); }
     }
 }
