@@ -19,6 +19,7 @@ public final class BrushTipDesignerView extends View {
     private final Canvas target=new Canvas(image);private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
     private final ArrayDeque<Bitmap> undo=new ArrayDeque<>();private Mode mode=Mode.DRAW;private float drawSize=16f,shapeSize=92f,lastX,lastY;private int color=Color.rgb(20,20,20),opacity=255;private boolean filled=true,drawing;
     public BrushTipDesignerView(Context c){super(c);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
+    @Override protected void onMeasure(int widthSpec,int heightSpec){int w=MeasureSpec.getSize(widthSpec),h=MeasureSpec.getSize(heightSpec),side=Math.max(1,Math.min(w,h));setMeasuredDimension(side,side);}
     public void setMode(Mode v){mode=v;}public void setDrawSize(float v){drawSize=v;}public void setShapeSize(float v){shapeSize=v;}public void setOpacity(float v){opacity=Math.max(1,Math.min(255,Math.round(v*255)));}public void setDesignColor(int v){color=v;}public boolean toggleFilled(){return filled=!filled;}
     public Bitmap tipBitmap(){return image.copy(Bitmap.Config.ARGB_8888,true);}
     private void checkpoint(){undo.push(image.copy(Bitmap.Config.ARGB_8888,true));while(undo.size()>25){Bitmap b=undo.removeLast();b.recycle();}}
