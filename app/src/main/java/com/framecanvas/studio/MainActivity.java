@@ -867,6 +867,9 @@ public final class MainActivity extends Activity {
         int newIndex = trackCount();
         if (newIndex >= 32) { toast("最多支持 32 条轨道"); return; }
         for (AnimationFrame frame : canvasView.frames()) {
+            // Imported media used to live outside all tracks as a reference bitmap.
+            // Move it into track 1 before creating the new transparent track.
+            frame.bakeReferenceIntoLayer(0);
             frame.layers.add(new FrameLayer("轨道 " + (newIndex + 1), frame.width(), frame.height()));
             frame.selectedLayer = newIndex; frame.invalidatePreview();
         }

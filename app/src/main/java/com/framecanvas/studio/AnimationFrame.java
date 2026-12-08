@@ -59,6 +59,22 @@ public final class AnimationFrame {
         gifSource = value; referenceDirty = false; invalidatePreview();
     }
 
+    /** Moves the imported GIF/video/reference image into a real track layer. */
+    public void bakeReferenceIntoLayer(int layerIndex) {
+        if (!hasReference() || layerIndex < 0 || layerIndex >= layers.size()) return;
+        Bitmap source = referenceBitmap();
+        if (source == null) return;
+        FrameLayer layer = layers.get(layerIndex);
+        Bitmap merged = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(merged);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        canvas.drawBitmap(source, 0, 0, paint);
+        if (layer.hasPixels()) canvas.drawBitmap(layer.bitmap(), 0, 0, paint);
+        layer.setBitmap(merged);
+        setReference(null, false);
+        invalidatePreview();
+    }
+
     public Bitmap previewBitmap() {
         if (preview == null) {
             boolean drawingEmpty = true;
