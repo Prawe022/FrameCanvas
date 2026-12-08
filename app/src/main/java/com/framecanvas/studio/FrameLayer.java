@@ -25,7 +25,7 @@ public final class FrameLayer {
         this.height = height;
     }
 
-    public synchronized Bitmap bitmap() {
+    public Bitmap bitmap() {
         if (bitmap == null) {
             bitmap = FrameDiskCache.read(cacheFile, width, height);
             if (bitmap == null) bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -33,28 +33,17 @@ public final class FrameLayer {
         return bitmap;
     }
 
-    public synchronized Bitmap editBitmap() { dirty = true; return bitmap(); }
-    public synchronized boolean hasPixels() { return bitmap != null || (cacheFile != null && cacheFile.isFile()); }
+    public Bitmap editBitmap() { dirty = true; return bitmap(); }
+    public boolean hasPixels() { return bitmap != null || (cacheFile != null && cacheFile.isFile()); }
 
     public Bitmap thumbnailBitmap(int targetWidth,int targetHeight){Bitmap source=bitmap;boolean temporary=false;if(source==null&&cacheFile!=null&&cacheFile.isFile()){BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;BitmapFactory.decodeFile(cacheFile.getAbsolutePath(),bounds);int sample=1;while(bounds.outWidth/sample>targetWidth*2||bounds.outHeight/sample>targetHeight*2)sample*=2;BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=Math.max(1,sample);options.inPreferredConfig=Bitmap.Config.ARGB_8888;source=BitmapFactory.decodeFile(cacheFile.getAbsolutePath(),options);temporary=true;}Bitmap output=Bitmap.createBitmap(targetWidth,targetHeight,Bitmap.Config.ARGB_8888);if(source!=null){float scale=Math.min((float)targetWidth/source.getWidth(),(float)targetHeight/source.getHeight());float width=source.getWidth()*scale,height=source.getHeight()*scale;Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);paint.setAlpha(opacity);new Canvas(output).drawBitmap(source,null,new RectF((targetWidth-width)/2f,(targetHeight-height)/2f,(targetWidth+width)/2f,(targetHeight+height)/2f),paint);}if(temporary&&source!=null&&!source.isRecycled())source.recycle();return output;}
 
-    public synchronized Bitmap safeThumbnailBitmap(int targetWidth,int targetHeight){return thumbnailBitmap(targetWidth,targetHeight);}
-
-    public synchronized void setBitmap(Bitmap value) {
+    public void setBitmap(Bitmap value) {
         if (bitmap != null && bitmap != value && !bitmap.isRecycled()) bitmap.recycle();
         FrameDiskCache.delete(cacheFile);
         cacheFile = null;
         bitmap = value;
         dirty = true;
-    }
-
-    /** Takes ownership of an extracted PNG and keeps it encoded until the layer is viewed or edited. */
-    public synchronized void setCacheFile(File value) {
-        if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
-        bitmap = null;
-        if (cacheFile != value) FrameDiskCache.delete(cacheFile);
-        cacheFile = value;
-        dirty = false;
     }
 
     public FrameLayer duplicate() {
@@ -73,7 +62,7 @@ public final class FrameLayer {
         return copy;
     }
 
-    public synchronized void cacheAndRelease() {
+    public void cacheAndRelease() {
         if (bitmap == null) return;
         if (dirty) {
             try {
@@ -87,17 +76,10 @@ public final class FrameLayer {
         bitmap = null;
     }
 
-    public synchronized void recycle() {
+    public void recycle() {
         if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
         bitmap = null;
         FrameDiskCache.delete(cacheFile);
         cacheFile = null;
-        dirty = false;
-    }
-
-    public synchronized boolean clearWithoutAllocation() {
-        boolean hadPixels = bitmap != null || (cacheFile != null && cacheFile.isFile());
-        recycle();
-        return hadPixels;
     }
 }
