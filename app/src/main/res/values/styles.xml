@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The bundled offline compile platform intentionally exposes only the manifest subset of
+  framework resources, so framework Theme/attr references cannot be linked here. Window,
+  dialog and component styling is applied by MainActivity and StudioDesign without AndroidX.
+-->
+<resources />
