@@ -99,6 +99,27 @@ public final class BrushLibrary {
 
     public void saveCurrent() { save(current()); }
 
+    public String exportProjectState() {
+        JSONArray array=new JSONArray();
+        try { for(BrushSettings brush:presets){JSONObject value=new JSONObject();value.put("name",brush.presetName);writeValues(value,brush);array.put(value);}JSONObject root=new JSONObject();root.put("brushes",array);root.put("selected",current().presetName);return root.toString(); }
+        catch(Exception ignored){return "";}
+    }
+
+    public void importProjectState(String encoded) {
+        resetProjectState();
+        if(encoded==null||encoded.isEmpty())return;
+        try { JSONObject root=new JSONObject(encoded);JSONArray array=root.optJSONArray("brushes");if(array!=null)for(int i=0;i<array.length();i++){JSONObject value=array.getJSONObject(i);int at=find(value.optString("name",""));if(at>=0&&at<presets.size())readValues(value,presets.get(at));}int at=find(root.optString("selected",""));selected=Math.max(0,Math.min(at,presets.size()-1));if(current().type!=BrushSettings.Type.ERASER)lastDrawing=selected;ActiveBrushState.get().capture(current()); }
+        catch(Exception ignored){}
+    }
+
+    public void resetProjectState() {
+        for(BrushSettings brush:presets){BrushSettings original=defaults.get(brush.presetName);if(original!=null)brush.copyValuesFrom(original);}
+        selected=Math.max(0,find("硬圆画笔"));lastDrawing=selected;ActiveBrushState.get().capture(current());
+    }
+
+    private static void writeValues(JSONObject value,BrushSettings brush)throws Exception{value.put("size",brush.size);value.put("hardness",brush.hardness);value.put("flow",brush.flow);value.put("opacity",brush.opacity);value.put("spacing",brush.spacing);value.put("smoothing",brush.smoothing);value.put("scatter",brush.scatter);value.put("sizeJitter",brush.sizeJitter);value.put("angle",brush.angle);value.put("roundness",brush.roundness);value.put("pressureSize",brush.pressureSize);value.put("pressureOpacity",brush.pressureOpacity);value.put("color",brush.color);value.put("grainStrength",brush.grainStrength);value.put("grainScale",brush.grainScale);value.put("rotationJitter",brush.rotationJitter);value.put("followStroke",brush.followStroke);value.put("tiltInfluence",brush.tiltInfluence);}
+    private static void readValues(JSONObject value,BrushSettings brush){brush.size=(float)value.optDouble("size",brush.size);brush.hardness=(float)value.optDouble("hardness",brush.hardness);brush.flow=(float)value.optDouble("flow",brush.flow);brush.opacity=(float)value.optDouble("opacity",brush.opacity);brush.spacing=(float)value.optDouble("spacing",brush.spacing);brush.smoothing=(float)value.optDouble("smoothing",brush.smoothing);brush.scatter=(float)value.optDouble("scatter",brush.scatter);brush.sizeJitter=(float)value.optDouble("sizeJitter",brush.sizeJitter);brush.angle=(float)value.optDouble("angle",brush.angle);brush.roundness=(float)value.optDouble("roundness",brush.roundness);brush.pressureSize=(float)value.optDouble("pressureSize",brush.pressureSize);brush.pressureOpacity=(float)value.optDouble("pressureOpacity",brush.pressureOpacity);brush.color=value.optInt("color",brush.color);brush.grainStrength=(float)value.optDouble("grainStrength",brush.grainStrength);brush.grainScale=(float)value.optDouble("grainScale",brush.grainScale);brush.rotationJitter=(float)value.optDouble("rotationJitter",brush.rotationJitter);brush.followStroke=(float)value.optDouble("followStroke",brush.followStroke);brush.tiltInfluence=(float)value.optDouble("tiltInfluence",brush.tiltInfluence);}
+
     public void resetCurrent() {
         BrushSettings brush = current(); float size = brush.size; int color = brush.color;
         BrushSettings original = defaults.get(brush.presetName);

@@ -165,6 +165,9 @@ public final class FrameCanvasView extends View {
     public void cancelTransientInput(){brushEngine.cancel();drawing=false;transforming=false;toolGesture=false;cursorVisible=false;if(smoothingStrokeSnapshot!=null&&!smoothingStrokeSnapshot.isRecycled())smoothingStrokeSnapshot.recycle();smoothingStrokeSnapshot=null;smoothingStrokePoints.clear();setEnabled(true);setClickable(true);requestFocus();invalidate();}
     public boolean renameCustomBrush(String oldName,String newName){return brushLibrary.renameCustom(oldName,newName);}
     public void saveBrushSettings() { brushLibrary.saveCurrent(); }
+    public String exportBrushProjectState(){return brushLibrary.exportProjectState();}
+    public void importBrushProjectState(String value){brushLibrary.importProjectState(value);brushEngine.prepare(brush());invalidate();}
+    public void resetBrushProjectState(){brushLibrary.resetProjectState();brushEngine.prepare(brush());invalidate();}
     public void resetCurrentBrush() { brushLibrary.resetCurrent(); invalidate(); }
     public void setSilkySmoothing(boolean enabled) { silkySmoothing = enabled; brushEngine.setSilky(enabled); }
     public boolean isSilkySmoothing() { return silkySmoothing; }
@@ -313,6 +316,7 @@ public final class FrameCanvasView extends View {
 
     public void setOnionSkin(boolean enabled) { onionSkin = enabled; invalidate(); }
     public boolean isOnionSkin() { return onionSkin; }
+    public int onionPrevious(){return onionPrevious;} public int onionNext(){return onionNext;} public int onionAlpha(){return onionAlpha;} public int referenceAlpha(){return referenceAlpha;}
     public void setOnionRange(int previous, int next) {
         onionPrevious = Math.max(0, Math.min(5, previous));
         onionNext = Math.max(0, Math.min(5, next));
