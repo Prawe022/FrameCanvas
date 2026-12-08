@@ -762,15 +762,19 @@ public final class FrameCanvasView extends View {
 
     private void normalizeSelectionForModeSwitch(){
         if(selection.isEmpty())return;
-        RectF bounds=new RectF();selectionPath.computeBounds(bounds,true);
-        if(bounds.width()<1f||bounds.height()<1f)bounds.set(selection);
-        bounds.inset(-2f,-2f);
-        bounds.left=Math.max(0f,bounds.left);bounds.top=Math.max(0f,bounds.top);
-        bounds.right=Math.min(canvasWidth(),bounds.right);bounds.bottom=Math.min(canvasHeight(),bounds.bottom);
-        selection.set(bounds);
-        // selectionPath already contains the committed rotation/deformation in scene
-        // coordinates. Resetting the angle prevents the next mode from rotating it twice.
-        selectionAngle=0f;
+        float angle=selectionAngle;
+        Path localPath=new Path(selectionPath);
+        Matrix inverseRotation=new Matrix();inverseRotation.setRotate(-angle);
+        localPath.transform(inverseRotation);
+        RectF localBounds=new RectF();localPath.computeBounds(localBounds,true);
+        if(localBounds.width()<1f||localBounds.height()<1f){localBounds.set(selection);inverseRotation.mapRect(localBounds);}
+        float[] center={localBounds.centerX(),localBounds.centerY()};
+        Matrix forwardRotation=new Matrix();forwardRotation.setRotate(angle);forwardRotation.mapPoints(center);
+        float width=Math.max(1f,localBounds.width()+4f),height=Math.max(1f,localBounds.height()+4f);
+        selection.set(center[0]-width*.5f,center[1]-height*.5f,center[0]+width*.5f,center[1]+height*.5f);
+        // Keep the committed angle. Every mode receives a fresh oriented bounding
+        // rectangle around the complete deformed path instead of the old mode's mesh.
+        selectionAngle=angle;
     }
 
     private Paint shapePaint(int alpha) {
@@ -915,6 +919,7 @@ public final class FrameCanvasView extends View {
     private void updateTextSelectionPath(){selectionPath.reset();selectionPath.addRect(selection,Path.Direction.CW);Matrix m=new Matrix();m.setRotate(activeTextAngle,selection.centerX(),selection.centerY());selectionPath.transform(m);}
 
     public void insertImage(Bitmap source) {
+        clearSelection();
         current.checkpoint(); float scale = Math.min(1f, Math.min((float) canvasWidth() / source.getWidth(), (float) canvasHeight() / source.getHeight()));
         int width = Math.max(1, Math.round(source.getWidth() * scale)), height = Math.max(1, Math.round(source.getHeight() * scale));
         RectF destination = new RectF((canvasWidth() - width) / 2f, (canvasHeight() - height) / 2f, (canvasWidth() + width) / 2f, (canvasHeight() + height) / 2f);
