@@ -800,7 +800,7 @@ public final class MainActivity extends Activity {
         actions.setColumnCount(4);
         addTimelineAction(actions, "+ 空白", v -> { recordGlobalChange(); canvasView.addBlankFrame(defaultDuration()); loopEnd++; refreshTimeline(); scheduleAutosave(); });
         addTimelineAction(actions, "绘画→下帧", v -> copyDrawingToNext());
-        addTimelineAction(actions, "删除", v -> { recordGlobalChange(); canvasView.deleteCurrentFrame(); clampLoop(); refreshTimeline(); scheduleAutosave(); });
+        addTimelineAction(actions, "删除", v -> deleteCurrentTrackFrame());
         addTimelineAction(actions, "帧时长", v -> showDurationDialog());
         addTimelineAction(actions, "← 移帧", v -> moveFrameAndShow(-1));
         addTimelineAction(actions, "移帧 →", v -> moveFrameAndShow(1));
@@ -840,7 +840,9 @@ public final class MainActivity extends Activity {
         return button;
     }
 
-    private int trackCount() { return canvasView.frames().isEmpty() ? 1 : canvasView.frames().get(0).layers.size(); }
+    private int trackCount() { int count=1;for(AnimationFrame frame:canvasView.frames())count=Math.max(count,frame.layers.size());return count; }
+
+    private void normalizeTrackLayers(){int count=trackCount();for(AnimationFrame frame:canvasView.frames())while(frame.layers.size()<count)frame.layers.add(new FrameLayer("轨道 "+(frame.layers.size()+1),frame.width(),frame.height()));}
 
     private void updateActiveTrackButton() {
         selectedTrackIndex = Math.max(0, Math.min(selectedTrackIndex, trackCount() - 1));
@@ -851,16 +853,17 @@ public final class MainActivity extends Activity {
     }
 
     private void showTrackSelector() {
-        String[] names = new String[trackCount()];
-        for (int i = 0; i < names.length; i++) names[i] = "轨道 " + (i + 1);
-        new AlertDialog.Builder(this).setTitle("选择时间轨道").setSingleChoiceItems(names, selectedTrackIndex, (d, which) -> {
-            selectedTrackIndex = which;
-            for (AnimationFrame frame : canvasView.frames()) frame.selectedLayer = Math.min(which, frame.layers.size() - 1);
-            canvasView.invalidate(); refreshLayers(); updateActiveTrackButton(); d.dismiss();
-        }).setNegativeButton("取消", null).show();
+        normalizeTrackLayers();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setPadding(dp(14),dp(6),dp(14),dp(10));
+        TextView hint=text("越靠上显示层级越高；轨道内容覆盖下方轨道。",13,MUTED);rows.addView(hint);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("轨道管理").setView(rows).setNegativeButton("关闭",null).create();
+        int count=trackCount();for(int display=count-1;display>=0;display--){final int index=display;LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,dp(3),0,dp(3));Button select=miniButton("轨道 "+(index+1)+(index==count-1?"（顶层）":index==0?"（底层）":""));select.setBackground(makeRounded(index==selectedTrackIndex?ACCENT:PANEL_2,8));select.setOnClickListener(v->{selectTimelineTrack(index);dialog.dismiss();});Button up=miniButton("上移"),down=miniButton("下移"),delete=miniButton("删除");up.setEnabled(index<count-1);down.setEnabled(index>0);up.setOnClickListener(v->{moveTimelineTrack(index,1);dialog.dismiss();showTrackSelector();});down.setOnClickListener(v->{moveTimelineTrack(index,-1);dialog.dismiss();showTrackSelector();});delete.setEnabled(count>1);delete.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("删除轨道 "+(index+1)).setMessage("将删除该轨道在所有帧中的画面，确定继续吗？").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{deleteTimelineTrack(index);dialog.dismiss();showTrackSelector();}).show());row.addView(select,new LinearLayout.LayoutParams(0,dp(44),1f));row.addView(up,new LinearLayout.LayoutParams(dp(66),dp(40)));row.addView(down,new LinearLayout.LayoutParams(dp(66),dp(40)));row.addView(delete,new LinearLayout.LayoutParams(dp(66),dp(40)));rows.addView(row);}
+        Button create=panelButton("＋ 新建空白轨道");create.setOnClickListener(v->{dialog.dismiss();addTimelineTrack();showTrackSelector();});rows.addView(create);dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(dp(650),ViewGroup.LayoutParams.WRAP_CONTENT);
     }
 
+    private void selectTimelineTrack(int index){selectedTrackIndex=Math.max(0,Math.min(index,trackCount()-1));for(AnimationFrame frame:canvasView.frames())frame.selectedLayer=Math.min(selectedTrackIndex,frame.layers.size()-1);canvasView.invalidate();refreshLayers();updateActiveTrackButton();}
+
     private void addTimelineTrack() {
+        normalizeTrackLayers();
         int newIndex = trackCount();
         if (newIndex >= 32) { toast("最多支持 32 条轨道"); return; }
         for (AnimationFrame frame : canvasView.frames()) {
@@ -870,6 +873,12 @@ public final class MainActivity extends Activity {
         selectedTrackIndex = newIndex; updateActiveTrackButton(); refreshLayers(); refreshTimeline(); scheduleAutosave();
         toast("已添加轨道 " + (newIndex + 1));
     }
+
+    private void deleteTimelineTrack(int index){normalizeTrackLayers();if(trackCount()<=1||index<0||index>=trackCount())return;for(AnimationFrame frame:canvasView.frames()){if(index<frame.layers.size())frame.layers.remove(index).recycle();frame.selectedLayer=Math.max(0,Math.min(frame.selectedLayer>index?frame.selectedLayer-1:frame.selectedLayer,frame.layers.size()-1));frame.invalidatePreview();}selectedTrackIndex=Math.max(0,Math.min(selectedTrackIndex>index?selectedTrackIndex-1:selectedTrackIndex,trackCount()-1));selectTimelineTrack(selectedTrackIndex);refreshTimeline();scheduleAutosave();}
+
+    private void moveTimelineTrack(int index,int direction){normalizeTrackLayers();int target=index+direction;if(index<0||target<0||index>=trackCount()||target>=trackCount())return;for(AnimationFrame frame:canvasView.frames()){FrameLayer moving=frame.layers.remove(index);frame.layers.add(target,moving);frame.invalidatePreview();}if(selectedTrackIndex==index)selectedTrackIndex=target;else if(selectedTrackIndex==target)selectedTrackIndex=index;selectTimelineTrack(selectedTrackIndex);refreshTimeline();scheduleAutosave();}
+
+    private void deleteCurrentTrackFrame(){AnimationFrame frame=canvasView.currentFrame();if(trackCount()<=1){recordGlobalChange();canvasView.deleteCurrentFrame();clampLoop();refreshTimeline();scheduleAutosave();return;}normalizeTrackLayers();int index=Math.max(0,Math.min(selectedTrackIndex,frame.layers.size()-1));frame.selectedLayer=index;frame.checkpoint();frame.layers.get(index).editBitmap().eraseColor(Color.TRANSPARENT);frame.invalidatePreview();canvasView.invalidate();refreshCurrentThumbnail();refreshLayers();scheduleAutosave();toast("已清空轨道 "+(index+1)+" 的当前帧");}
 
     private void showTrackImportChoice() {
         timelineTrackImportPending = true;
