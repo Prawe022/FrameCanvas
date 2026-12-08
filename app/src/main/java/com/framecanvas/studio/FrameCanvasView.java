@@ -158,6 +158,8 @@ public final class FrameCanvasView extends View {
     public String nextCustomBrushName(){return brushLibrary.nextCustomName();}
     public void addCustomBrush(BrushSettings brush){brushLibrary.addCustom(brush);brushEngine.prepare(brush());invalidate();}
     public boolean deleteCustomBrush(String name){boolean ok=brushLibrary.deleteCustom(name);brushEngine.prepare(brush());invalidate();return ok;}
+    public boolean deleteCustomBrush(BrushSettings target){boolean ok=brushLibrary.deleteCustom(target);brushEngine.prepare(brush());invalidate();return ok;}
+    public void cancelTransientInput(){brushEngine.cancel();drawing=false;transforming=false;toolGesture=false;cursorVisible=false;setEnabled(true);setClickable(true);requestFocus();invalidate();}
     public boolean renameCustomBrush(String oldName,String newName){return brushLibrary.renameCustom(oldName,newName);}
     public void saveBrushSettings() { brushLibrary.saveCurrent(); }
     public void resetCurrentBrush() { brushLibrary.resetCurrent(); invalidate(); }
