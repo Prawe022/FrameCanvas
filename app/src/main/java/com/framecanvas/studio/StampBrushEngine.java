@@ -114,9 +114,9 @@ public final class StampBrushEngine {
     }
 
     private void configurePaint(){paint.reset();paint.setAntiAlias(true);paint.setDither(true);paint.setFilterBitmap(true);if(settings.type==BrushSettings.Type.ERASER)paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));else paint.setColorFilter(new PorterDuffColorFilter(settings.color,PorterDuff.Mode.SRC_IN));}
-    public static float footprintFactor(BrushSettings brush,float pressure){if(brush.pressureSize<=.001f)return 1f;float curve=pressureCurve(brush,pressure);return 1f-brush.pressureSize*(1f-curve)*.78f;}
+    public static float footprintFactor(BrushSettings brush,float pressure){if(brush.pressureSize<=.001f)return 1f;float curve=pressureCurve(brush,pressure),amount="真实圆珠笔".equals(brush.presetName)?.30f:.78f;return 1f-brush.pressureSize*(1f-curve)*amount;}
     private float sizeFactor(float pressure){return footprintFactor(settings,pressure);}
-    private static float pressureCurve(BrushSettings brush,float pressure){float p=Math.max(.03f,Math.min(1f,pressure));if(brush.type==BrushSettings.Type.PENCIL)return "铅笔1".equals(brush.presetName)?.12f+.88f*(float)Math.pow(p,1.48):.08f+.92f*(float)Math.pow(p,1.48);return .16f+.84f*(float)Math.pow(p,1.45);}
+    private static float pressureCurve(BrushSettings brush,float pressure){float p=Math.max(.03f,Math.min(1f,pressure));if("真实圆珠笔".equals(brush.presetName))return .20f+.80f*(float)Math.pow(p,1.10);if(brush.type==BrushSettings.Type.PENCIL)return "铅笔1".equals(brush.presetName)?.12f+.88f*(float)Math.pow(p,1.48):.08f+.92f*(float)Math.pow(p,1.48);return .16f+.84f*(float)Math.pow(p,1.45);}
     private static float normalizePressure(float pressure){return pressure>.01f?Math.max(.03f,Math.min(1f,pressure)):.35f;}
     private float filteredPressure(float raw){if(raw<=.01f)return stablePressure;float value=Math.max(.03f,Math.min(1f,raw));stablePressure=stablePressure*.72f+value*.28f;return stablePressure;}
 
