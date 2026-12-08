@@ -83,6 +83,12 @@ public final class MainActivity extends Activity {
     private LinearLayout timelineStrip;
     private HorizontalScrollView timelineScroll;
     private SeekBar timelineScrollBar;
+    private FrameLayout timelineContainer;
+    private View timelineContent;
+    private Button timelineToggle;
+    private boolean timelineCollapsed;
+    private LinearLayout draggingTimelineItem;
+    private float timelineDragLastX;
     private boolean syncingTimelineScroll;
     private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService layerThumbnailExecutor = Executors.newSingleThreadExecutor();
@@ -188,7 +194,7 @@ public final class MainActivity extends Activity {
         crashLogFile=new File(getFilesDir(),"last_crash.txt");
         Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
-            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.6");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
+            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.7");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
             if(previous!=null)previous.uncaughtException(thread,error);
         });
     }
@@ -267,7 +273,12 @@ public final class MainActivity extends Activity {
         inspectorView = buildInspector();
         workspace.addView(inspectorView, new LinearLayout.LayoutParams(dp(304), ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(workspace, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(buildTimeline(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(164)));
+        timelineContainer=new FrameLayout(this);timelineContainer.setBackgroundColor(StudioDesign.SURFACE_1);
+        timelineContent=buildTimeline();timelineContainer.addView(timelineContent,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+        timelineToggle=iconButton(StudioIconDrawable.Icon.CHEVRON,"收起时间轨道");
+        timelineToggle.setOnClickListener(v->toggleTimeline());
+        FrameLayout.LayoutParams timelineToggleParams=new FrameLayout.LayoutParams(dp(36),dp(40),Gravity.TOP|Gravity.RIGHT);timelineToggleParams.setMargins(0,dp(4),dp(8),0);timelineContainer.addView(timelineToggle,timelineToggleParams);
+        root.addView(timelineContainer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(164)));
 
         statusBanner=text("",12,TEXT);statusBanner.setGravity(Gravity.CENTER);statusBanner.setPadding(dp(18),0,dp(18),0);
         statusBanner.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_3,StudioDesign.RADIUS_CONTROL,StudioDesign.BORDER_STRONG,1));
@@ -285,6 +296,15 @@ public final class MainActivity extends Activity {
         inspectorToggle.setTooltipText(collapse?"展开属性面板":"收起属性面板");
         if(collapse)inspectorView.animate().alpha(0f).translationX(dp(20)).setInterpolator(StudioDesign.EASE_OUT).setDuration(StudioDesign.ANIMATION_FAST).withEndAction(()->inspectorView.setVisibility(View.GONE)).start();
         else{inspectorView.setVisibility(View.VISIBLE);inspectorView.setAlpha(0f);inspectorView.setTranslationX(dp(20));inspectorView.animate().alpha(1f).translationX(0f).setInterpolator(StudioDesign.EASE_OUT).setDuration(StudioDesign.ANIMATION_NORMAL).start();}
+    }
+
+    private void toggleTimeline(){
+        if(timelineContainer==null||timelineContent==null)return;
+        timelineCollapsed=!timelineCollapsed;
+        LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)timelineContainer.getLayoutParams();params.height=dp(timelineCollapsed?48:164);timelineContainer.setLayoutParams(params);
+        timelineContent.setVisibility(timelineCollapsed?View.GONE:View.VISIBLE);
+        timelineToggle.animate().rotation(timelineCollapsed?180f:0f).setDuration(StudioDesign.ANIMATION_FAST).setInterpolator(StudioDesign.EASE_OUT).start();
+        timelineToggle.setTooltipText(timelineCollapsed?"展开时间轨道":"收起时间轨道");
     }
 
     private View buildProgressPanel() {
@@ -698,7 +718,7 @@ public final class MainActivity extends Activity {
             updateColorPreview(brushColorPreview, color);
             setBrushColor(color, finished);
         });
-        panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
+        panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(160)));
         brushColorPreview = text(String.format(Locale.US, "#%06X", canvasView.brush().color & 0xFFFFFF), 13, contrastColor(canvasView.brush().color));
         brushColorPreview.setGravity(Gravity.CENTER);
         brushColorPreview.setBackground(makeRounded(canvasView.brush().color, 9));
@@ -734,7 +754,7 @@ public final class MainActivity extends Activity {
             rebuildBrushInspector(); updateToolSelection();
         });
         }
-        addSlider(panel, "大小", 499, Math.round(b.size) - 1, p -> { b.size = p + 1f; if (b.type == BrushSettings.Type.ERASER) ActiveBrushState.get().eraserSize = b.size; else ActiveBrushState.get().size = b.size; }, p -> (p + 1) + " px");
+        addSlider(panel, "大小", 200, Math.max(0,Math.min(200,Math.round(b.size))), p -> { b.size = p; if (b.type == BrushSettings.Type.ERASER) ActiveBrushState.get().eraserSize = b.size; else ActiveBrushState.get().size = b.size; }, p -> p + " px");
         addSlider(panel, "透明度", 100, Math.round(b.opacity * 100), p -> b.opacity = p / 100f, p -> p + "%");
         Button expand = panelButton("展开高级画笔参数");setButtonIcon(expand,StudioIconDrawable.Icon.CHEVRON,StudioDesign.ButtonKind.SECONDARY,15,false); panel.addView(expand);
         Button resetBrush = panelButton("重置当前画笔参数");
@@ -965,7 +985,7 @@ public final class MainActivity extends Activity {
     private void copyDrawingToNext() {
         recordGlobalChange();
         if (canvasView.copyDrawingToNextFrame()) loopEnd++;
-        refreshTimeline(); scheduleAutosave(); toast("已复制当前绘画到下一帧");
+        refreshTimeline(); keepCurrentFrameVisible(false); scheduleAutosave(); toast("已复制当前绘画到下一帧");
     }
 
     private void copyFrameToClipboard() {
@@ -995,7 +1015,18 @@ public final class MainActivity extends Activity {
 
     private void selectTimelineItem(LinearLayout item){int index=timelineItems.indexOf(item);if(index>=0&&index<canvasView.frames().size())selectFrame(index);}
 
-    private void rebindTimelineItemActions(){for(LinearLayout item:timelineItems){item.setOnClickListener(v->selectTimelineItem(item));item.setOnLongClickListener(v->{selectTimelineItem(item);showDurationDialog();return true;});}}
+    private void rebindTimelineItemActions(){for(LinearLayout item:timelineItems)bindTimelineItemActions(item);}
+
+    private void bindTimelineItemActions(LinearLayout item){
+        item.setOnClickListener(v->{if(draggingTimelineItem==null)selectTimelineItem(item);});
+        item.setOnLongClickListener(v->{selectTimelineItem(item);draggingTimelineItem=item;timelineDragLastX=item.getWidth()/2f;item.setAlpha(.62f);toast("左右拖动可移动此帧");return true;});
+        item.setOnTouchListener((v,event)->{
+            if(draggingTimelineItem!=item)return false;
+            if(event.getActionMasked()==MotionEvent.ACTION_MOVE){float delta=event.getX()-timelineDragLastX;float step=Math.max(dp(32),item.getWidth()*.42f);if(Math.abs(delta)>=step){int direction=delta>0?1:-1;if(canvasView.moveCurrentFrame(direction)){timelineDragLastX+=direction*step;thumbnailGeneration++;refreshTimeline();keepCurrentFrameVisible(false);scheduleAutosave();}else timelineDragLastX=event.getX();}return true;}
+            if(event.getActionMasked()==MotionEvent.ACTION_UP||event.getActionMasked()==MotionEvent.ACTION_CANCEL){item.setAlpha(1f);draggingTimelineItem=null;return true;}
+            return true;
+        });
+    }
 
     private void strokeUndo() {
         if (!canvasView.undo()) toast("当前图层没有可撤销的笔画");
@@ -1061,7 +1092,7 @@ public final class MainActivity extends Activity {
         updateTimelineScrollRange();
     }
 
-    private LinearLayout createTimelineItem(){LinearLayout item=new LinearLayout(this);item.setOrientation(LinearLayout.VERTICAL);item.setGravity(Gravity.CENTER);item.setPadding(dp(5),dp(5),dp(5),dp(3));item.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_2,StudioDesign.RADIUS_CONTROL,StudioDesign.BORDER,1));ImageView thumb=new ImageView(this);thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);item.addView(thumb,new LinearLayout.LayoutParams(dp(106),dp(68)));TextView number=text("",11,MUTED);number.setGravity(Gravity.CENTER);item.addView(number,new LinearLayout.LayoutParams(dp(106),dp(28)));item.setOnClickListener(v->selectTimelineItem(item));item.setOnLongClickListener(v->{selectTimelineItem(item);showDurationDialog();return true;});return item;}
+    private LinearLayout createTimelineItem(){LinearLayout item=new LinearLayout(this);item.setOrientation(LinearLayout.VERTICAL);item.setGravity(Gravity.CENTER);item.setPadding(dp(5),dp(5),dp(5),dp(3));item.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_2,StudioDesign.RADIUS_CONTROL,StudioDesign.BORDER,1));ImageView thumb=new ImageView(this);thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);item.addView(thumb,new LinearLayout.LayoutParams(dp(106),dp(68)));TextView number=text("",11,MUTED);number.setGravity(Gravity.CENTER);item.addView(number,new LinearLayout.LayoutParams(dp(106),dp(28)));bindTimelineItemActions(item);return item;}
 
     private void updateTimelineScrollRange(){if(timelineScroll==null||timelineScrollBar==null||timelineStrip==null)return;timelineScroll.post(()->{int max=Math.max(0,timelineStrip.getWidth()-timelineScroll.getWidth());timelineScrollBar.setMax(Math.max(1,max));timelineScrollBar.setProgress(Math.min(max,timelineScroll.getScrollX()));timelineScrollBar.setEnabled(max>0);});}
 

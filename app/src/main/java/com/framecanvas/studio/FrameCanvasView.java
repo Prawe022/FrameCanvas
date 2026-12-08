@@ -413,8 +413,8 @@ public final class FrameCanvasView extends View {
     }
     public void setOnionAlpha(int alpha) { onionAlpha = Math.max(0, Math.min(255, alpha)); invalidate(); }
     public void setReferenceAlpha(int alpha) { referenceAlpha = Math.max(0, Math.min(255, alpha)); invalidate(); }
-    public boolean undo() { boolean ok = current.undo(); notifyFrameChanged(); return ok; }
-    public boolean redo() { boolean ok = current.redo(); notifyFrameChanged(); return ok; }
+    public boolean undo() { boolean ok = current.undo(); if(ok)clearSelection(); notifyFrameChanged(); return ok; }
+    public boolean redo() { boolean ok = current.redo(); if(ok)clearSelection(); notifyFrameChanged(); return ok; }
     public boolean canUndo() { return current != null && current.canUndo(); }
     public boolean canRedo() { return current != null && current.canRedo(); }
 
