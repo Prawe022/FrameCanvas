@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -17,6 +18,7 @@ import java.util.Map;
 public final class BrushLibrary {
     private static final List<String> CURATED=Arrays.asList("pen.myb","dry_brush.myb","pencil.myb","charcoal.myb","calligraphy.myb","marker_fat.myb","marker_small.myb","brush.myb","rounded.myb","blur.myb","pointy_ink.myb");
     private final List<BrushSettings> presets = new ArrayList<>();
+    private final List<BrushSettings> customPresets = new ArrayList<>();
     private final Map<String, BrushSettings> defaults = new HashMap<>();
     private final SharedPreferences preferences;
     private int selected;
@@ -26,6 +28,7 @@ public final class BrushLibrary {
     public BrushLibrary(Context context) {
         preferences = context.getSharedPreferences("brush_settings", Context.MODE_PRIVATE);
         loadBundled(context);
+        loadCustom();
         if (presets.isEmpty()) addFallbacks();
         for (BrushSettings brush : presets) defaults.put(brush.presetName, brush.copyValues());
         for (BrushSettings brush : presets) restore(brush);
@@ -77,6 +80,15 @@ public final class BrushLibrary {
         if (value.type == BrushSettings.Type.ERASER) eraser = selected;
         else lastDrawing = selected;
     }
+
+    public List<BrushSettings> customPresets(){return new ArrayList<>(customPresets);}
+    public String nextCustomName(){int n=1;while(find("画笔"+n)>0)n++;return "画笔"+n;}
+    public void addCustom(BrushSettings value){customPresets.add(value);addAndSelect(value);defaults.put(value.presetName,value.copyValues());persistCustom();}
+    public boolean deleteCustom(String name){for(int i=0;i<customPresets.size();i++)if(name.equals(customPresets.get(i).presetName)){BrushSettings b=customPresets.remove(i);int at=presets.indexOf(b);if(at>=0){presets.remove(at);if(selected>=presets.size())selected=Math.max(0,presets.size()-1);else if(selected>at)selected--;lastDrawing=selected;}persistCustom();return true;}return false;}
+    public boolean renameCustom(String oldName,String newName){if(newName==null||newName.trim().isEmpty()||(!oldName.equals(newName)&&find(newName)>0))return false;for(BrushSettings b:customPresets)if(oldName.equals(b.presetName)){defaults.remove(oldName);b.presetName=newName.trim();defaults.put(b.presetName,b.copyValues());persistCustom();return true;}return false;}
+
+    private void loadCustom(){try{JSONArray a=new JSONArray(preferences.getString("custom_brushes","[]"));for(int i=0;i<a.length();i++){JSONObject o=a.getJSONObject(i);BrushSettings b=new BrushSettings();b.presetName=o.optString("name","画笔"+(i+1));b.size=(float)o.optDouble("size",18);b.hardness=(float)o.optDouble("hardness",.88);b.flow=(float)o.optDouble("flow",.82);b.opacity=(float)o.optDouble("opacity",1);b.spacing=(float)o.optDouble("spacing",.12);b.smoothing=(float)o.optDouble("smoothing",.25);b.scatter=(float)o.optDouble("scatter",0);b.sizeJitter=(float)o.optDouble("sizeJitter",0);b.rotationJitter=(float)o.optDouble("rotationJitter",0);b.pressureSize=(float)o.optDouble("pressureSize",.65);b.pressureOpacity=(float)o.optDouble("pressureOpacity",.25);b.grainStrength=(float)o.optDouble("grainStrength",0);b.grainScale=(float)o.optDouble("grainScale",1);b.roundness=(float)o.optDouble("roundness",1);b.color=o.optInt("color",b.color);try{b.type=BrushSettings.Type.valueOf(o.optString("type","INKING"));}catch(Exception ignored){}try{b.tipShape=BrushSettings.TipShape.valueOf(o.optString("tip","ROUND"));}catch(Exception ignored){}try{b.grainKind=BrushSettings.GrainKind.valueOf(o.optString("grain","NONE"));}catch(Exception ignored){}b.grainMode=BrushSettings.GrainMode.TEXTURIZED;customPresets.add(b);presets.add(b);}}catch(Exception ignored){}}
+    private void persistCustom(){JSONArray a=new JSONArray();try{for(BrushSettings b:customPresets){JSONObject o=new JSONObject();o.put("name",b.presetName);o.put("size",b.size);o.put("hardness",b.hardness);o.put("flow",b.flow);o.put("opacity",b.opacity);o.put("spacing",b.spacing);o.put("smoothing",b.smoothing);o.put("scatter",b.scatter);o.put("sizeJitter",b.sizeJitter);o.put("rotationJitter",b.rotationJitter);o.put("pressureSize",b.pressureSize);o.put("pressureOpacity",b.pressureOpacity);o.put("grainStrength",b.grainStrength);o.put("grainScale",b.grainScale);o.put("roundness",b.roundness);o.put("color",b.color);o.put("type",b.type.name());o.put("tip",b.tipShape.name());o.put("grain",b.grainKind.name());a.put(o);}}catch(Exception ignored){}preferences.edit().putString("custom_brushes",a.toString()).apply();}
 
     public void saveCurrent() { save(current()); }
 

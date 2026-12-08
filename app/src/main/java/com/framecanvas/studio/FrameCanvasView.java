@@ -154,6 +154,11 @@ public final class FrameCanvasView extends View {
     public void selectDrawingBrush() { brushLibrary.selectDrawing();brushEngine.prepare(brush());invalidate(); }
     public void selectEraserBrush() { brushLibrary.selectEraser();brushEngine.prepare(brush());invalidate(); }
     public void addImportedBrush(BrushSettings brush) { brushLibrary.addAndSelect(brush);brushEngine.prepare(brush());invalidate(); }
+    public List<BrushSettings> customBrushes(){return brushLibrary.customPresets();}
+    public String nextCustomBrushName(){return brushLibrary.nextCustomName();}
+    public void addCustomBrush(BrushSettings brush){brushLibrary.addCustom(brush);brushEngine.prepare(brush());invalidate();}
+    public boolean deleteCustomBrush(String name){boolean ok=brushLibrary.deleteCustom(name);brushEngine.prepare(brush());invalidate();return ok;}
+    public boolean renameCustomBrush(String oldName,String newName){return brushLibrary.renameCustom(oldName,newName);}
     public void saveBrushSettings() { brushLibrary.saveCurrent(); }
     public void resetCurrentBrush() { brushLibrary.resetCurrent(); invalidate(); }
     public void setSilkySmoothing(boolean enabled) { silkySmoothing = enabled; brushEngine.setSilky(enabled); }

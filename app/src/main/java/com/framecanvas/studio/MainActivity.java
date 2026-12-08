@@ -276,6 +276,7 @@ public final class MainActivity extends Activity {
         });
         commands.addView(fingerModeButton);
         addTopCommand(commands, "洋葱皮", v -> showOnionSettings());
+        addTopCommand(commands, "画笔设计", v -> showBrushDesignMenu());
         HorizontalScrollView commandScroll = new HorizontalScrollView(this); commandScroll.setHorizontalScrollBarEnabled(false); commandScroll.addView(commands);
         bar.addView(commandScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         frameStatus = text("第 1 / 1 帧", 13, MUTED);
@@ -574,6 +575,34 @@ public final class MainActivity extends Activity {
         inspectorContent.setVisibility(View.VISIBLE); if (layerInspectorView != null) layerInspectorView.setVisibility(View.GONE);
         inspectorContent.removeAllViews(); inspectorContent.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
+
+    private void showBrushDesignMenu(){new AlertDialog.Builder(this).setTitle("画笔设计").setItems(new String[]{"新建画笔","管理画笔"},(d,which)->{if(which==0)showNewBrushDesigner();else showBrushManager();}).setNegativeButton("关闭",null).show();}
+
+    private void showNewBrushDesigner(){
+        BrushSettings b=new BrushSettings();b.presetName=canvasView.nextCustomBrushName();b.color=canvasView.brush().color;b.size=18f;b.spacing=.18f;b.smoothing=.20f;b.pressureSize=.55f;b.pressureOpacity=.45f;
+        ScrollView scroll=new ScrollView(this);LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(22),dp(8),dp(22),dp(20));scroll.addView(panel);
+        EditText name=new EditText(this);name.setHint("画笔名称");name.setText(b.presetName);panel.addView(name);
+        BrushPreviewView preview=new BrushPreviewView(this,b);panel.addView(preview,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(110)));
+        panel.addView(text("笔尖形状",13,MUTED));Spinner tip=new Spinner(this);String[] tips={"圆形","尖头","铅笔粗糙","炭笔粗糙","方头","鬃毛","软喷枪"};tip.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,tips));panel.addView(tip);
+        panel.addView(text("纹理",13,MUTED));Spinner grain=new Spinner(this);String[] grains={"无纹理","纸纹","炭粉","鬃毛","画布"};grain.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,grains));panel.addView(grain);
+        ColorWheelView wheel=new ColorWheelView(this);wheel.setColor(b.color);wheel.setListener((c,f)->{b.color=c;preview.refresh();});panel.addView(wheel,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(130)));
+        addSlider(panel,"大小",199,17,p->{b.size=p+1;preview.refresh();},p->(p+1)+" px");
+        addSlider(panel,"笔印间距",98,16,p->{b.spacing=(p+2)/100f;preview.refresh();},p->(p+2)+"%");
+        addSlider(panel,"不透明度",95,95,p->{b.opacity=(p+5)/100f;preview.refresh();},p->(p+5)+"%");
+        addSlider(panel,"流量",99,81,p->{b.flow=(p+1)/100f;preview.refresh();},p->(p+1)+"%");
+        addSlider(panel,"硬度",100,88,p->{b.hardness=p/100f;preview.refresh();},p->p+"%");
+        addSlider(panel,"平滑",92,20,p->{b.smoothing=p/100f;preview.refresh();},p->p+"%");
+        addSlider(panel,"压力→大小",100,55,p->{b.pressureSize=p/100f;preview.refresh();},p->p+"%");
+        addSlider(panel,"压力→透明",100,45,p->{b.pressureOpacity=p/100f;preview.refresh();},p->p+"%");
+        addSlider(panel,"散布",150,0,p->{b.scatter=p/100f;preview.refresh();},p->p+"%");
+        addSlider(panel,"大小抖动",100,0,p->{b.sizeJitter=p/100f;preview.refresh();},p->p+"%");
+        addSlider(panel,"旋转抖动",100,0,p->{b.rotationJitter=p/100f;preview.refresh();},p->p+"%");
+        addSlider(panel,"纹理强度",100,0,p->{b.grainStrength=p/100f;preview.refresh();},p->p+"%");
+        new AlertDialog.Builder(this).setTitle("新建画笔").setView(scroll).setNegativeButton("取消",null).setPositiveButton("保存",(d,w)->{String n=name.getText().toString().trim();if(n.isEmpty())n=canvasView.nextCustomBrushName();b.presetName=n;b.tipShape=BrushSettings.TipShape.values()[tip.getSelectedItemPosition()];b.grainKind=BrushSettings.GrainKind.values()[grain.getSelectedItemPosition()];b.grainMode=BrushSettings.GrainMode.TEXTURIZED;b.type=b.tipShape==BrushSettings.TipShape.AIRBRUSH?BrushSettings.Type.AIRBRUSH:b.grainKind==BrushSettings.GrainKind.PAPER?BrushSettings.Type.PENCIL:b.grainKind==BrushSettings.GrainKind.NONE?BrushSettings.Type.INKING:BrushSettings.Type.TEXTURE;canvasView.addCustomBrush(b);canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);rebuildBrushInspector();updateToolSelection();toast("已保存画笔：“"+b.presetName+"”");}).show();
+    }
+
+    private void showBrushManager(){List<BrushSettings> list=canvasView.customBrushes();if(list.isEmpty()){toast("还没有自定义画笔");return;}String[] names=new String[list.size()];for(int i=0;i<list.size();i++)names[i]=list.get(i).presetName;new AlertDialog.Builder(this).setTitle("管理画笔").setItems(names,(d,index)->showBrushManageItem(names[index])).setNegativeButton("关闭",null).show();}
+    private void showBrushManageItem(String oldName){EditText name=new EditText(this);name.setText(oldName);new AlertDialog.Builder(this).setTitle("管理：“"+oldName+"”").setView(name).setNeutralButton("删除",(d,w)->{canvasView.deleteCustomBrush(oldName);rebuildBrushInspector();toast("已删除画笔");}).setNegativeButton("取消",null).setPositiveButton("重命名",(d,w)->{String n=name.getText().toString().trim();if(canvasView.renameCustomBrush(oldName,n)){rebuildBrushInspector();toast("已重命名");}else toast("名称为空或已经存在");}).show();}
 
     private View buildBrushInspectorPage() {
         ScrollView scroll = new ScrollView(this);
