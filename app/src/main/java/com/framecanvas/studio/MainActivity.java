@@ -13,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadataRetriever;
+import android.media.ExifInterface;
 import android.net.Uri;
 import android.database.Cursor;
 import android.os.Bundle;
@@ -54,6 +55,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.ArrayDeque;
@@ -77,6 +81,10 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_IMPORT_BRUSH = 47;
     private static final int REQUEST_INSERT_IMAGE = 48;
     private static final int REQUEST_EXPORT_CURRENT_PNG = 49;
+    private static final int REQUEST_NEW_PAINTING_IMAGE = 50;
+    private static final int REQUEST_SAVE_SUBJECT_DIAGNOSTIC = 51;
+    private static final String MODE_ANIMATION = "animation";
+    private static final String MODE_PAINTING = "painting";
     private static final int PANEL_BG = StudioDesign.BG_APP;
     private static final int PANEL_2 = StudioDesign.SURFACE_2;
     private static final int TEXT = StudioDesign.TEXT_PRIMARY;
@@ -104,6 +112,18 @@ public final class MainActivity extends Activity {
     private boolean syncingTimelineScroll;
     private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService layerThumbnailExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService filterPreviewExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService subjectSelectionExecutor = Executors.newSingleThreadExecutor();
+    private SubjectSelectionEngine subjectSelectionEngine;
+    private int subjectThreshold=25,subjectSmoothing=3,subjectExpand=1,subjectNoise=1;
+    private String pendingSubjectDiagnostic;
+    private final Handler filterPreviewHandler = new Handler(Looper.getMainLooper());
+    private volatile int filterPreviewGeneration;
+    private Bitmap filterPreviewBase;
+    private boolean filterPreviewWorkerBusy,filterPreviewTickScheduled;
+    private LayerFilterEngine.Type pendingFilterPreviewType;
+    private float pendingFilterAmount,pendingFilterSecondary,pendingFilterTertiary;
+    private int[][] pendingCurvePreview;
     private volatile int thumbnailGeneration;
     private volatile int layerThumbnailGeneration;
     private LinearLayout layerList;
@@ -126,7 +146,7 @@ public final class MainActivity extends Activity {
     private Button toolBrushButton;
     private Button toolEraserButton;
     private Button toolPickerButton;
-    private Button toolFillButton, toolShapeButton, toolSelectButton, toolTextButton, toolGuideButton, toolPenButton, toolSmoothButton, toolImageButton;
+    private Button toolFillButton, toolShapeButton, toolSelectButton,toolSubjectButton, toolTextButton, toolGuideButton, toolPenButton, toolSmoothButton, toolImageButton,toolFilterButton;
     private Button fingerModeButton;
     private FrameLayout inspectorContent;
     private View inspectorView;
@@ -174,7 +194,7 @@ public final class MainActivity extends Activity {
     private final Runnable holdFrameStep=new Runnable(){@Override public void run(){if(holdFrameDirection==0)return;int target=canvasView.currentIndex()+holdFrameDirection;if(target<0||target>=canvasView.frames().size()){holdFrameDirection=0;return;}selectFrame(target);keepCurrentFrameVisible(false);holdFrameHandler.postDelayed(this,Math.max(180,canvasView.currentFrame().durationMs));}};
     private final Handler autosaveHandler = new Handler(Looper.getMainLooper());
     private final Handler thumbnailHandler = new Handler(Looper.getMainLooper());
-    private final Runnable thumbnailRunnable = this::refreshCurrentThumbnail;
+    private final Runnable thumbnailRunnable = () -> { refreshCurrentThumbnail(); refreshCurrentLayerThumbnail(); };
     private File autosaveFile;
     private File crashLogFile;
     private File importTraceFile;
@@ -182,6 +202,8 @@ public final class MainActivity extends Activity {
     private String currentProjectName;
     private boolean projectLibraryImportPending;
     private String pendingManagedImportName;
+    private String pendingPaintingProjectName;
+    private String projectMode = MODE_ANIMATION;
     private boolean newProjectImportResetPending;
     private String lastProjectUri;
     private final Deque<ProjectSnapshot> globalUndo = new ArrayDeque<>();
@@ -268,7 +290,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        thumbnailGeneration++;layerThumbnailGeneration++;thumbnailExecutor.shutdownNow();layerThumbnailExecutor.shutdownNow();
+        endFilterPreviewSession();thumbnailGeneration++;layerThumbnailGeneration++;thumbnailExecutor.shutdownNow();layerThumbnailExecutor.shutdownNow();filterPreviewExecutor.shutdownNow();subjectSelectionExecutor.shutdownNow();if(subjectSelectionEngine!=null){try{subjectSelectionEngine.close();}catch(Exception ignored){}subjectSelectionEngine=null;}
         super.onDestroy();
     }
 
@@ -296,7 +318,7 @@ public final class MainActivity extends Activity {
             @Override public void onStrokeFinished() {
                 if (canvasView.brush().type != BrushSettings.Type.ERASER) recordColor(canvasView.brush().color);
                 thumbnailHandler.removeCallbacks(thumbnailRunnable);
-                thumbnailHandler.postDelayed(thumbnailRunnable, 120);
+                thumbnailHandler.postDelayed(thumbnailRunnable, 40);
                 scheduleAutosave();
                 updateHistoryButtons();
             }
@@ -354,12 +376,29 @@ public final class MainActivity extends Activity {
     }
 
     private void toggleTimeline(){
+        if(isPaintingMode())return;
         if(timelineContainer==null||timelineContent==null)return;
         timelineCollapsed=!timelineCollapsed;
         LinearLayout.LayoutParams params=(LinearLayout.LayoutParams)timelineContainer.getLayoutParams();params.height=dp(timelineCollapsed?66:164);timelineContainer.setLayoutParams(params);
         timelineContent.setVisibility(timelineCollapsed?View.GONE:View.VISIBLE);if(collapsedTimelineControls!=null)collapsedTimelineControls.setVisibility(timelineCollapsed?View.VISIBLE:View.GONE);
         timelineToggle.animate().rotation(timelineCollapsed?180f:0f).setDuration(StudioDesign.ANIMATION_FAST).setInterpolator(StudioDesign.EASE_OUT).start();
         timelineToggle.setTooltipText(timelineCollapsed?"展开时间轨道":"收起时间轨道");
+    }
+
+    private boolean isPaintingMode(){return MODE_PAINTING.equals(projectMode);}
+
+    private void applyProjectMode(String mode){
+        projectMode=MODE_PAINTING.equals(mode)?MODE_PAINTING:MODE_ANIMATION;
+        ProjectIO.setDefaultMode(projectMode);
+        boolean animation=!isPaintingMode();
+        stopPlayback();
+        if(timelineContainer!=null)timelineContainer.setVisibility(animation?View.VISIBLE:View.GONE);
+        if(playButton!=null)playButton.setVisibility(animation?View.VISIBLE:View.GONE);
+        if(onionButton!=null)onionButton.setVisibility(animation?View.VISIBLE:View.GONE);
+        if(previousFrameButton!=null)previousFrameButton.setVisibility(animation?View.VISIBLE:View.GONE);
+        if(nextFrameButton!=null)nextFrameButton.setVisibility(animation?View.VISIBLE:View.GONE);
+        if(newTrackButton!=null)newTrackButton.setVisibility(animation?View.VISIBLE:View.GONE);
+        if(frameStatus!=null)frameStatus.setText(animation?"第 "+(canvasView.currentIndex()+1)+" / "+canvasView.frames().size()+" 帧":"绘画模式");
     }
 
     private View buildNudgeDock(){LinearLayout dock=new LinearLayout(this);dock.setOrientation(LinearLayout.VERTICAL);dock.setGravity(Gravity.CENTER);dock.setPadding(dp(12),dp(14),dp(12),dp(14));dock.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_1,0,StudioDesign.BORDER,1));TextView title=text("随缩放动态微调（长按连续）",12,MUTED);title.setGravity(Gravity.CENTER);dock.addView(title,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(36)));GridLayout grid=new GridLayout(this);grid.setColumnCount(3);StudioIconDrawable.Icon[] icons={null,StudioIconDrawable.Icon.UP,null,StudioIconDrawable.Icon.LEFT,null,StudioIconDrawable.Icon.RIGHT,null,StudioIconDrawable.Icon.DOWN,null};float[][] moves={{0,0},{0,-1},{0,0},{-1,0},{0,0},{1,0},{0,0},{0,1},{0,0}};for(int i=0;i<9;i++){if(icons[i]==null){Space space=new Space(this);grid.addView(space,new ViewGroup.LayoutParams(dp(48),dp(52)));continue;}final int at=i;Button button=iconButton(icons[i],"微调");bindNudgeButton(button,moves[at][0],moves[at][1]);grid.addView(button,new ViewGroup.LayoutParams(dp(48),dp(52)));}dock.addView(grid,new LinearLayout.LayoutParams(dp(144),dp(156)));return dock;}
@@ -406,6 +445,7 @@ public final class MainActivity extends Activity {
         file.setOnClickListener(this::showFileMenu);
         commands.addView(file);
         Button save=toolbarButton("保存",StudioIconDrawable.Icon.SAVE,StudioDesign.ButtonKind.PRIMARY);save.setOnClickListener(v->saveManagedProjectCommand());commands.addView(save);
+        Button colorPanel=toolbarButton("调色面板",StudioIconDrawable.Icon.TOOLS,StudioDesign.ButtonKind.SECONDARY);colorPanel.setOnClickListener(v->showCameraRawPanel());commands.addView(colorPanel);
         commands.addView(toolbarDivider());
         addTopCommand(commands, "清空画面",StudioIconDrawable.Icon.DELETE, v -> { canvasView.clearCurrentLayer(); refreshCurrentThumbnail(); scheduleAutosave(); });
         addTopCommand(commands, "复制画面",StudioIconDrawable.Icon.COPY, v -> copyFrameToClipboard());
@@ -468,6 +508,41 @@ public final class MainActivity extends Activity {
         menu.show();
     }
 
+    private void showFilterMenu(){
+        endFilterPreviewSession();String[] names={"色相","饱和度","明度","对比度","色彩平衡","曲线","渐变映射","高斯模糊","动感模糊","透视模糊","网格线稿","杂色","颗粒","锐化","晕影","反向","色散","查找边缘","亮度转透明度","发光"};
+        LayerFilterEngine.Type[] types=LayerFilterEngine.Type.values();
+        activateTool(FrameCanvasView.ToolMode.FILTER);ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("调色与效果 · 当前图层");scroll.addView(panel);panel.addView(text("基础调色以 0 为原图；效果强度以 0 为关闭。所有参数实时预览。",12,MUTED));for(int i=0;i<names.length;i++){final int at=i;Button choice=panelButton(names[i]);choice.setOnClickListener(v->{if(types[at]==LayerFilterEngine.Type.CURVES)showCurvePanel();else if(types[at]==LayerFilterEngine.Type.VIGNETTE)showVignettePanel();else showFilterParameters(names[at],types[at]);});panel.addView(choice);}showToolView(scroll);
+    }
+
+    private void showCameraRawPanel(){FrameLayer layer=canvasView.currentFrame().currentLayer();if(layer.locked){toast("当前图层已锁定");return;}CameraRawProDialog.show(this,layer.bitmap(),(amount,secondary,tertiary,curves)->{Bitmap source;try{source=layer.bitmap().copy(Bitmap.Config.ARGB_8888,false);}catch(Throwable error){toast("无法读取当前图层："+safeMessage(error));return;}setBusy(true,"正在应用调色面板…");new Thread(()->{Bitmap result=null;try{result=CameraRawProDialog.render(source,amount,secondary,tertiary,curves);Bitmap ready=result;runOnUiThread(()->{try{if(canvasView.applyFilteredLayer(ready)){refreshCurrentThumbnail();refreshCurrentLayerThumbnail();scheduleAutosave();toast("调色已应用到当前图层");}else toast("调色应用失败");}finally{ready.recycle();setBusy(false,null);}});}catch(Throwable error){if(result!=null&&!result.isRecycled())result.recycle();runOnUiThread(()->{setBusy(false,null);toast("调色处理失败："+safeMessage(error));});}finally{source.recycle();}},"camera-raw-apply").start();});}
+
+    private void showFilterParameters(String name,LayerFilterEngine.Type type){
+        activateTool(FrameCanvasView.ToolMode.FILTER);beginFilterPreviewSession();boolean signed=isSignedAdjustment(type);boolean secondaryRelevant=type==LayerFilterEngine.Type.COLOR_BALANCE||type==LayerFilterEngine.Type.MOTION_BLUR||type==LayerFilterEngine.Type.GLOW;ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("调色 · "+name);scroll.addView(panel);TextView amountLabel=text("",13,TEXT),secondaryLabel=text("",13,MUTED);SeekBar amount=new SeekBar(this),secondary=new SeekBar(this);amount.setMax(filterAmountMax(type));amount.setProgress(filterAmountNeutral(type));secondary.setMax(filterSecondaryMax(type));secondary.setProgress(filterSecondaryNeutral(type));StudioDesign.styleSeekBar(amount);StudioDesign.styleSeekBar(secondary);Runnable update=()->{float a=amount.getProgress()/(float)amount.getMax(),b=secondary.getProgress()/(float)secondary.getMax();amountLabel.setText(filterAmountLabel(name,type,amount.getProgress()));secondaryLabel.setText(type==LayerFilterEngine.Type.COLOR_BALANCE?"绿 ↔ 洋红  "+formatSigned(secondary.getProgress()-100):type==LayerFilterEngine.Type.MOTION_BLUR?"方向  "+secondary.getProgress()+"°":"半径  "+secondary.getProgress()+" px");requestFilterPreview(type,a,b);};SeekBar.OnSeekBarChangeListener listener=new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}public void onProgressChanged(SeekBar b,int p,boolean u){update.run();}};amount.setOnSeekBarChangeListener(listener);secondary.setOnSeekBarChangeListener(listener);panel.addView(amountLabel);panel.addView(amount,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));if(secondaryRelevant){panel.addView(secondaryLabel);panel.addView(secondary,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));}Button reset=panelButton("复原为 0");reset.setOnClickListener(v->{amount.setProgress(filterAmountNeutral(type));secondary.setProgress(filterSecondaryNeutral(type));update.run();});panel.addView(reset);panel.addView(text("范围已按常用修图软件的保守工作区间标定；0 表示原图。",12,MUTED));Button apply=toolbarButton("应用调整",StudioIconDrawable.Icon.TOOLS,StudioDesign.ButtonKind.PRIMARY);apply.setOnClickListener(v->{float a=amount.getProgress()/(float)amount.getMax(),b=secondary.getProgress()/(float)secondary.getMax();endFilterPreviewSession();applyLayerFilter(type,a,b,name);});LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44));ap.setMargins(0,dp(12),0,dp(6));panel.addView(apply,ap);Button back=panelButton("返回调色列表");back.setOnClickListener(v->showFilterMenu());panel.addView(back);showToolView(scroll);update.run();
+    }
+    private static String formatSigned(int value){return (value>0?"+":"")+value;}
+    private static boolean isSignedAdjustment(LayerFilterEngine.Type type){return type==LayerFilterEngine.Type.HUE||type==LayerFilterEngine.Type.SATURATION||type==LayerFilterEngine.Type.BRIGHTNESS||type==LayerFilterEngine.Type.CONTRAST||type==LayerFilterEngine.Type.COLOR_BALANCE;}
+    private static int filterAmountMax(LayerFilterEngine.Type type){if(isSignedAdjustment(type))return 200;switch(type){case GAUSSIAN_BLUR:return 12;case MOTION_BLUR:return 18;case PERSPECTIVE_BLUR:return 14;case DISPERSION:return 8;default:return 100;}}
+    private static int filterAmountNeutral(LayerFilterEngine.Type type){return isSignedAdjustment(type)?100:0;}
+    private static int filterSecondaryMax(LayerFilterEngine.Type type){if(type==LayerFilterEngine.Type.COLOR_BALANCE)return 200;if(type==LayerFilterEngine.Type.MOTION_BLUR)return 360;if(type==LayerFilterEngine.Type.GLOW)return 14;return 100;}
+    private static int filterSecondaryNeutral(LayerFilterEngine.Type type){return type==LayerFilterEngine.Type.COLOR_BALANCE?100:0;}
+    private static String filterAmountLabel(String name,LayerFilterEngine.Type type,int progress){if(type==LayerFilterEngine.Type.HUE)return "色相  "+Math.round((progress-100)*1.8f)+"°";if(isSignedAdjustment(type))return name+"  "+formatSigned(progress-100);if(type==LayerFilterEngine.Type.GAUSSIAN_BLUR||type==LayerFilterEngine.Type.MOTION_BLUR||type==LayerFilterEngine.Type.PERSPECTIVE_BLUR)return name+"  "+progress+" px";if(type==LayerFilterEngine.Type.DISPERSION)return name+"  "+progress+" px";return name+"  "+progress;}
+
+    private void showVignettePanel(){activateTool(FrameCanvasView.ToolMode.FILTER);beginFilterPreviewSession();ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("调色 · 晕影");scroll.addView(panel);panel.addView(text("使用类似 Camera Raw 的数量、中点和羽化控制；负值压暗边缘，正值提亮边缘。",12,MUTED));TextView amountLabel=text("数量  0",13,TEXT),midpointLabel=text("中点  50",13,MUTED),featherLabel=text("羽化  70",13,MUTED);SeekBar amount=new SeekBar(this),midpoint=new SeekBar(this),feather=new SeekBar(this);amount.setMax(200);amount.setProgress(100);midpoint.setMax(100);midpoint.setProgress(50);feather.setMax(100);feather.setProgress(70);StudioDesign.styleSeekBar(amount);StudioDesign.styleSeekBar(midpoint);StudioDesign.styleSeekBar(feather);Runnable update=()->{amountLabel.setText("数量  "+formatSigned(amount.getProgress()-100));midpointLabel.setText("中点  "+midpoint.getProgress());featherLabel.setText("羽化  "+feather.getProgress());requestFilterPreview(LayerFilterEngine.Type.VIGNETTE,amount.getProgress()/200f,midpoint.getProgress()/100f,feather.getProgress()/100f);};SeekBar.OnSeekBarChangeListener listener=new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}public void onProgressChanged(SeekBar b,int p,boolean u){update.run();}};amount.setOnSeekBarChangeListener(listener);midpoint.setOnSeekBarChangeListener(listener);feather.setOnSeekBarChangeListener(listener);panel.addView(amountLabel);panel.addView(amount,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));panel.addView(midpointLabel);panel.addView(midpoint,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));panel.addView(featherLabel);panel.addView(feather,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42)));Button reset=panelButton("复原为 0");reset.setOnClickListener(v->{amount.setProgress(100);midpoint.setProgress(50);feather.setProgress(70);update.run();});panel.addView(reset);Button apply=toolbarButton("应用晕影",StudioIconDrawable.Icon.TOOLS,StudioDesign.ButtonKind.PRIMARY);apply.setOnClickListener(v->{float a=amount.getProgress()/200f,b=midpoint.getProgress()/100f,c=feather.getProgress()/100f;endFilterPreviewSession();applyLayerFilter(LayerFilterEngine.Type.VIGNETTE,a,b,c,"晕影");});panel.addView(apply,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));Button back=panelButton("返回调色列表");back.setOnClickListener(v->showFilterMenu());panel.addView(back);showToolView(scroll);update.run();}
+
+    private void showCurvePanel(){activateTool(FrameCanvasView.ToolMode.FILTER);beginFilterPreviewSession();ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("曲线 · 明度与 RGB");scroll.addView(panel);panel.addView(text("点击网格新增锚点，拖动锚点塑造曲线。主曲线控制整体明度，R/G/B 分别控制颜色通道。",12,MUTED));CurveEditorView editor=new CurveEditorView(this);panel.addView(editor,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(250)));LinearLayout channels=new LinearLayout(this);String[] labels={"明度","红 R","绿 G","蓝 B"};Button[] buttons=new Button[4];for(int i=0;i<4;i++){final int channel=i;buttons[i]=panelButton(labels[i]);buttons[i].setOnClickListener(v->{editor.setChannel(channel);for(int j=0;j<4;j++)styleChoiceButton(buttons[j],j==channel);});channels.addView(buttons[i],new LinearLayout.LayoutParams(0,dp(42),1));}styleChoiceButton(buttons[0],true);panel.addView(channels);editor.setListener(this::requestCurvePreview);Button deleteAnchor=panelButton("删除当前锚点");deleteAnchor.setOnClickListener(v->{if(!editor.deleteSelected())toast("请先选择一个中间锚点");});panel.addView(deleteAnchor);Button resetChannel=panelButton("复原当前通道");resetChannel.setOnClickListener(v->editor.resetCurrent());panel.addView(resetChannel);Button resetAll=panelButton("复原全部曲线");resetAll.setOnClickListener(v->editor.resetAll());panel.addView(resetAll);Button apply=toolbarButton("应用曲线",StudioIconDrawable.Icon.TOOLS,StudioDesign.ButtonKind.PRIMARY);apply.setOnClickListener(v->{int[][] curves=editor.snapshot();endFilterPreviewSession();applyCurveFilter(curves);});panel.addView(apply,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));Button back=panelButton("返回调色列表");back.setOnClickListener(v->showFilterMenu());panel.addView(back);showToolView(scroll);requestCurvePreview(editor.snapshot());}
+
+    private void beginFilterPreviewSession(){endFilterPreviewSession();FrameLayer layer=canvasView.currentFrame().currentLayer();Bitmap source=layer.bitmap();int displayed=Math.max(canvasView.getWidth(),canvasView.getHeight()),max=Math.max(720,Math.min(1080,displayed));float scale=Math.min(1f,max/(float)Math.max(source.getWidth(),source.getHeight()));int w=Math.max(1,Math.round(source.getWidth()*scale)),h=Math.max(1,Math.round(source.getHeight()*scale));filterPreviewBase=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);new Canvas(filterPreviewBase).drawBitmap(source,null,new android.graphics.Rect(0,0,w,h),new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG|Paint.DITHER_FLAG));}
+    private void requestFilterPreview(LayerFilterEngine.Type type,float amount,float secondary){requestFilterPreview(type,amount,secondary,.7f);}
+    private void requestFilterPreview(LayerFilterEngine.Type type,float amount,float secondary,float tertiary){filterPreviewGeneration++;pendingCurvePreview=null;if(LayerFilterEngine.supportsRealtimeMatrix(type)){pendingFilterPreviewType=null;canvasView.setLayerFilterPreview(type,amount,secondary);return;}pendingFilterPreviewType=type;pendingFilterAmount=amount;pendingFilterSecondary=secondary;pendingFilterTertiary=tertiary;scheduleFilterPreviewTick(0);}
+    private void requestCurvePreview(int[][] curves){filterPreviewGeneration++;pendingFilterPreviewType=null;pendingCurvePreview=curves;scheduleFilterPreviewTick(0);}
+    private void scheduleFilterPreviewTick(long delay){if(filterPreviewTickScheduled)return;filterPreviewTickScheduled=true;filterPreviewHandler.postDelayed(this::runFilterPreviewTick,delay);}
+    private void runFilterPreviewTick(){filterPreviewTickScheduled=false;if(filterPreviewWorkerBusy)return;Bitmap base=filterPreviewBase;if(base==null||base.isRecycled())return;LayerFilterEngine.Type type=pendingFilterPreviewType;int[][] curves=pendingCurvePreview;if(type==null&&curves==null)return;int generation=filterPreviewGeneration;float amount=pendingFilterAmount,secondary=pendingFilterSecondary,tertiary=pendingFilterTertiary;Bitmap input=base.copy(Bitmap.Config.ARGB_8888,false);filterPreviewWorkerBusy=true;filterPreviewExecutor.execute(()->{Bitmap preview=null;try{preview=curves!=null?LayerFilterEngine.applyCurves(input,curves):LayerFilterEngine.apply(input,type,amount,secondary,tertiary);}catch(Throwable ignored){}finally{input.recycle();Bitmap ready=preview;runOnUiThread(()->{filterPreviewWorkerBusy=false;if(ready!=null){if(generation==filterPreviewGeneration)canvasView.setLayerBitmapFilterPreview(ready);else ready.recycle();}if(generation!=filterPreviewGeneration)scheduleFilterPreviewTick(0);});}});}
+    private void endFilterPreviewSession(){filterPreviewGeneration++;filterPreviewHandler.removeCallbacksAndMessages(null);filterPreviewTickScheduled=false;pendingFilterPreviewType=null;pendingCurvePreview=null;if(canvasView!=null)canvasView.clearLayerFilterPreview();if(filterPreviewBase!=null&&!filterPreviewBase.isRecycled())filterPreviewBase.recycle();filterPreviewBase=null;}
+
+    private void applyLayerFilter(LayerFilterEngine.Type type,float amount,float secondary,String name){FrameLayer layer=canvasView.currentFrame().currentLayer();if(layer.locked){toast("当前图层已锁定");return;}Bitmap source;try{source=layer.bitmap().copy(Bitmap.Config.ARGB_8888,false);}catch(Throwable e){toast("无法读取当前图层："+safeMessage(e));return;}setBusy(true,"正在应用“"+name+"”…");new Thread(()->{Bitmap filtered=null;try{filtered=LayerFilterEngine.apply(source,type,amount,secondary);Bitmap ready=filtered;runOnUiThread(()->{try{if(canvasView.applyFilteredLayer(ready)){refreshCurrentThumbnail();refreshCurrentLayerThumbnail();scheduleAutosave();toast("已应用“"+name+"”");}else toast("滤镜应用失败");}finally{ready.recycle();setBusy(false,null);}});}catch(Throwable e){if(filtered!=null&&!filtered.isRecycled())filtered.recycle();runOnUiThread(()->{setBusy(false,null);toast("滤镜处理失败："+safeMessage(e));});}finally{source.recycle();}},"layer-filter").start();}
+    private void applyLayerFilter(LayerFilterEngine.Type type,float amount,float secondary,float tertiary,String name){FrameLayer layer=canvasView.currentFrame().currentLayer();if(layer.locked){toast("当前图层已锁定");return;}Bitmap source;try{source=layer.bitmap().copy(Bitmap.Config.ARGB_8888,false);}catch(Throwable e){toast("无法读取当前图层："+safeMessage(e));return;}setBusy(true,"正在应用“"+name+"”…");new Thread(()->{Bitmap filtered=null;try{filtered=LayerFilterEngine.apply(source,type,amount,secondary,tertiary);Bitmap ready=filtered;runOnUiThread(()->{try{if(canvasView.applyFilteredLayer(ready)){refreshCurrentThumbnail();refreshCurrentLayerThumbnail();scheduleAutosave();toast("已应用“"+name+"”");}else toast("滤镜应用失败");}finally{ready.recycle();setBusy(false,null);}});}catch(Throwable e){if(filtered!=null&&!filtered.isRecycled())filtered.recycle();runOnUiThread(()->{setBusy(false,null);toast("滤镜处理失败："+safeMessage(e));});}finally{source.recycle();}},"layer-filter").start();}
+    private void applyCurveFilter(int[][] curves){FrameLayer layer=canvasView.currentFrame().currentLayer();if(layer.locked){toast("当前图层已锁定");return;}Bitmap source=layer.bitmap().copy(Bitmap.Config.ARGB_8888,false);setBusy(true,"正在应用曲线…");new Thread(()->{Bitmap filtered=null;try{filtered=LayerFilterEngine.applyCurves(source,curves);Bitmap ready=filtered;runOnUiThread(()->{try{if(canvasView.applyFilteredLayer(ready)){refreshCurrentThumbnail();refreshCurrentLayerThumbnail();scheduleAutosave();toast("已应用曲线");}}finally{ready.recycle();setBusy(false,null);}});}catch(Throwable error){if(filtered!=null&&!filtered.isRecycled())filtered.recycle();runOnUiThread(()->{setBusy(false,null);toast("曲线处理失败："+safeMessage(error));});}finally{source.recycle();}},"curve-filter").start();}
+
     private void addTopCommand(LinearLayout parent, String label,StudioIconDrawable.Icon icon, View.OnClickListener listener) {
         Button button = toolbarButton(label,icon,StudioDesign.ButtonKind.TERTIARY);
         button.setOnClickListener(listener);
@@ -511,14 +586,16 @@ public final class MainActivity extends Activity {
         toolFillButton = railButton("填充",StudioIconDrawable.Icon.FILL); toolFillButton.setOnClickListener(v -> showFillPanel());
         toolShapeButton = railButton("形状",StudioIconDrawable.Icon.SHAPE); toolShapeButton.setOnClickListener(v -> showShapePanel());
         toolSelectButton = railButton("选区",StudioIconDrawable.Icon.SELECT); toolSelectButton.setOnClickListener(v -> showSelectionPanel());
+        toolSubjectButton = railButton("主体选区",StudioIconDrawable.Icon.SELECT); toolSubjectButton.setOnClickListener(v -> showSubjectSelectionPanel());
         toolTextButton = railButton("文字",StudioIconDrawable.Icon.TEXT); toolTextButton.setOnClickListener(v -> showTextPanel());
         toolGuideButton = railButton("辅助线",StudioIconDrawable.Icon.GRID); toolGuideButton.setOnClickListener(v -> showGridPanel());
         toolPenButton = railButton("钢笔",StudioIconDrawable.Icon.PEN); toolPenButton.setOnClickListener(v -> showPenPanel());
         toolSmoothButton = railButton("平滑",StudioIconDrawable.Icon.SMOOTH); toolSmoothButton.setOnClickListener(v -> showSmoothingPanel());
         toolImageButton = railButton("插图",StudioIconDrawable.Icon.IMAGE); toolImageButton.setOnClickListener(v -> openImagePicker());
+        toolFilterButton = railButton("滤镜",StudioIconDrawable.Icon.TOOLS);toolFilterButton.setOnClickListener(v->showFilterMenu());
         rail.addView(toolBrushButton); rail.addView(toolEraserButton); rail.addView(toolPickerButton);
-        rail.addView(toolFillButton); rail.addView(toolShapeButton); rail.addView(toolSelectButton);
-        rail.addView(toolTextButton); rail.addView(toolPenButton); rail.addView(toolGuideButton); rail.addView(toolSmoothButton); rail.addView(toolImageButton);
+        rail.addView(toolFillButton); rail.addView(toolShapeButton); rail.addView(toolSelectButton);rail.addView(toolSubjectButton);
+        rail.addView(toolTextButton); rail.addView(toolPenButton); rail.addView(toolGuideButton); rail.addView(toolSmoothButton); rail.addView(toolImageButton);rail.addView(toolFilterButton);
         updateToolSelection();
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setVerticalScrollBarEnabled(true);scroll.setScrollbarFadingEnabled(false);scroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);scroll.addView(rail); return scroll;
     }
@@ -547,14 +624,16 @@ public final class MainActivity extends Activity {
         styleToolButton(toolPickerButton,picker);
         setToolHighlight(toolFillButton, FrameCanvasView.ToolMode.FILL); setToolHighlight(toolShapeButton, FrameCanvasView.ToolMode.SHAPE);
         setToolHighlight(toolSelectButton, FrameCanvasView.ToolMode.SELECT);
+        if(toolSubjectButton!=null)styleToolButton(toolSubjectButton,false);
         setToolHighlight(toolTextButton, FrameCanvasView.ToolMode.TEXT);
         setToolHighlight(toolImageButton, FrameCanvasView.ToolMode.IMAGE);
+        setToolHighlight(toolFilterButton,FrameCanvasView.ToolMode.FILTER);
         if(toolGuideButton!=null)styleToolButton(toolGuideButton,canvasView.gridMode()!=FrameCanvasView.GridMode.NONE);
         setToolHighlight(toolPenButton, FrameCanvasView.ToolMode.PEN);
         if(toolSmoothButton!=null)styleToolButton(toolSmoothButton,canvasView.isSilkySmoothing());
     }
 
-    private void activateTool(FrameCanvasView.ToolMode mode) { canvasView.setToolMode(mode); updateToolSelection(); }
+    private void activateTool(FrameCanvasView.ToolMode mode) { if(mode!=FrameCanvasView.ToolMode.FILTER)endFilterPreviewSession();canvasView.setToolMode(mode); updateToolSelection(); }
     private void setToolHighlight(Button button, FrameCanvasView.ToolMode mode) {
         if(button!=null)styleToolButton(button,canvasView.toolMode()==mode);
     }
@@ -670,9 +749,17 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < transforms.length; i++) { final int index = i;Button choice=panelButton(transforms[i]);styleChoiceButton(choice,canvasView.transformMode()==FrameCanvasView.TransformMode.values()[i]);choice.setOnClickListener(v->{canvasView.setTransformMode(FrameCanvasView.TransformMode.values()[index]);showSelectionPanel();});panel.addView(choice); }
         panel.addView(text("当前："+selections[canvasView.selectionType().ordinal()]+" / "+transforms[canvasView.transformMode().ordinal()],13,MUTED));
         addSelectionNudgeControls(panel);
-        addToolChoice(panel,"复制选区",v->{if(canvasView.copySelection()){refreshCurrentThumbnail();scheduleAutosave();}else toast("请先创建选区");});addToolChoice(panel,"删除选区内容",v->{if(canvasView.deleteSelectionPixels()){refreshCurrentThumbnail();scheduleAutosave();}else toast("请先创建选区");});addToolChoice(panel,"重置当前变形",v->canvasView.resetSelectionTransform());
+        addSelectionClipboardActions(panel);
         showToolView(scroll); activateTool(FrameCanvasView.ToolMode.SELECT);
     }
+    private void showSubjectSelectionPanel(){ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("主体选区");scroll.addView(panel);Button subject=toolbarButton("识别当前图层主体",StudioIconDrawable.Icon.SELECT,StudioDesign.ButtonKind.PRIMARY);subject.setOnClickListener(v->selectCurrentLayerSubject());panel.addView(subject,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(46)));panel.addView(text("离线 AI 仅分析当前帧的当前图层。识别完成后可复制，并粘贴到任意帧或图层。",12,MUTED));addSlider(panel,"识别阈值",50,subjectThreshold-25,p->subjectThreshold=p+25,p->(p+25)+"%");addSlider(panel,"边缘平滑",8,subjectSmoothing,p->subjectSmoothing=p,p->p+" px");addSlider(panel,"扩展 / 收缩",16,subjectExpand+8,p->subjectExpand=p-8,p->{int v=p-8;return (v>0?"+":"")+v+" px";});addSlider(panel,"杂点清理",10,subjectNoise,p->subjectNoise=p,p->p+"%");addSelectionNudgeControls(panel);addSelectionClipboardActions(panel);showToolView(scroll);activateTool(FrameCanvasView.ToolMode.SELECT);styleToolButton(toolSubjectButton,true);styleToolButton(toolSelectButton,false);}
+    private void addSelectionClipboardActions(LinearLayout panel){addToolChoice(panel,"复制选区",v->{if(canvasView.copySelection())toast("选区已复制，可切换帧或图层后粘贴");else toast("请先创建选区");});addToolChoice(panel,"粘贴选区",v->{if(canvasView.pasteSelection()){refreshCurrentThumbnail();refreshCurrentLayerThumbnail();scheduleAutosave();toast("已粘贴到当前帧 / 当前图层");}else toast(canvasView.hasSelectionClipboard()?"当前图层已锁定":"剪贴板中没有选区");});addToolChoice(panel,"删除选区",v->{if(canvasView.deleteSelectionPixels()){refreshCurrentThumbnail();refreshCurrentLayerThumbnail();scheduleAutosave();}else toast("请先创建选区");});addToolChoice(panel,"重置当前变形",v->canvasView.resetSelectionTransform());}
+    private void selectCurrentLayerSubject(){FrameLayer layer=canvasView.currentFrame().currentLayer();if(!layer.visible){toast("当前图层不可见");return;}Bitmap source;try{source=layer.bitmap().copy(Bitmap.Config.ARGB_8888,false);}catch(Throwable error){showSubjectSelectionFailure("FC-SUBJECT-001",error,0,0,"unknown");return;}final int sourceWidth=source.getWidth(),sourceHeight=source.getHeight(),threshold=subjectThreshold,smoothing=subjectSmoothing,expand=subjectExpand,noise=subjectNoise;final String sourceConfig=String.valueOf(source.getConfig());setBusy(true,"正在精细识别主体边缘…");subjectSelectionExecutor.execute(()->{try{if(subjectSelectionEngine==null)subjectSelectionEngine=new SubjectSelectionEngine(getApplicationContext());SubjectSelectionEngine.Mask mask=subjectSelectionEngine.segment(source,threshold/100f,smoothing,expand,noise);runOnUiThread(()->{setBusy(false,null);if(canvasView.setSubjectSelection(mask)){activateTool(FrameCanvasView.ToolMode.SELECT);showSubjectSelectionPanel();toast("主体选区已建立");}else showSubjectSelectionFailure("FC-SUBJECT-201",new IllegalStateException("模型已运行，但遮罩中没有可建立选区的主体区域"),sourceWidth,sourceHeight,sourceConfig);});}catch(Throwable error){String code=subjectFailureCode(error);runOnUiThread(()->{setBusy(false,null);showSubjectSelectionFailure(code,error,sourceWidth,sourceHeight,sourceConfig);});}finally{source.recycle();}});}
+
+    private static String subjectFailureCode(Throwable error){for(Throwable cause=error;cause!=null;cause=cause.getCause()){if(cause instanceof OutOfMemoryError)return "FC-SUBJECT-101";if(cause instanceof java.util.concurrent.TimeoutException)return "FC-SUBJECT-303";String message=(cause.getClass().getName()+" "+String.valueOf(cause.getMessage())).toLowerCase(Locale.US);if(message.contains("download")||message.contains("module")||message.contains("model is not downloaded")||message.contains("模型尚未"))return "FC-SUBJECT-301";if(message.contains("google play")||message.contains("play services")||message.contains("dynamite"))return "FC-SUBJECT-302";if(message.contains("mask")||message.contains("buffer")||message.contains("遮罩"))return "FC-SUBJECT-304";}return "FC-SUBJECT-399";}
+    private void showSubjectSelectionFailure(String code,Throwable error,int width,int height,String config){StringWriter trace=new StringWriter();error.printStackTrace(new PrintWriter(trace));String report="FrameCanvas 选取主体诊断报告\n"+"错误代码: "+code+"\n"+"时间: "+new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS",Locale.US).format(new Date())+"\n"+"应用版本: "+appVersionForDiagnostic()+"\n"+"主体引擎: U2NetP ONNX Offline\n"+"Android: "+Build.VERSION.RELEASE+" / API "+Build.VERSION.SDK_INT+"\n"+"设备: "+Build.MANUFACTURER+" "+Build.MODEL+" ("+Build.DEVICE+")\n"+"ABI: "+Arrays.toString(Build.SUPPORTED_ABIS)+"\n"+"可用内存: "+(Runtime.getRuntime().freeMemory()/1024/1024)+" MB / "+(Runtime.getRuntime().maxMemory()/1024/1024)+" MB\n"+"输入图层: "+width+" x "+height+" / "+config+"\n"+"异常: "+error.getClass().getName()+": "+safeMessage(error)+"\n\n完整堆栈:\n"+trace;pendingSubjectDiagnostic=report;String internalPath=writeSubjectDiagnostic(report,code);String message="选取主体失败\n\n错误代码："+code+"\n原因："+safeMessage(error)+(internalPath==null?"":"\n\n诊断文件已生成：\n"+internalPath)+"\n\n请点击“复制错误信息”或“另存诊断文件”，然后发给我。";new AlertDialog.Builder(this).setTitle("选取主体诊断").setMessage(message).setNegativeButton("关闭",null).setNeutralButton("复制错误信息",(d,w)->{android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);clipboard.setPrimaryClip(android.content.ClipData.newPlainText("FrameCanvas subject diagnostic",report));toast("诊断信息已复制");}).setPositiveButton("另存诊断文件",(d,w)->openSaver("text/plain","FrameCanvas_选取主体诊断_"+stamp()+"_"+code+".txt",REQUEST_SAVE_SUBJECT_DIAGNOSTIC)).show();}
+    private String appVersionForDiagnostic(){try{android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),0);long code=Build.VERSION.SDK_INT>=28?info.getLongVersionCode():info.versionCode;return info.versionName+" ("+code+")";}catch(Exception ignored){return "unknown";}}
+    private String writeSubjectDiagnostic(String report,String code){try{File dir=new File(getExternalFilesDir(null),"diagnostics");if(!dir.exists()&&!dir.mkdirs())return null;File file=new File(dir,"subject_"+stamp()+"_"+code+".txt");try(OutputStream output=new FileOutputStream(file)){output.write(report.getBytes(StandardCharsets.UTF_8));}return file.getAbsolutePath();}catch(Throwable ignored){return null;}}
 
     private void showImageTransformPanel() {
         ScrollView scroll=new ScrollView(this);LinearLayout panel=toolPanel("插图变形");scroll.addView(panel);
@@ -774,7 +861,7 @@ public final class MainActivity extends Activity {
 
     private void showBrushManager(){List<BrushSettings> list=canvasView.customBrushes();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setPadding(dp(16),dp(8),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(rows);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("管理画笔").setView(scroll).setNegativeButton("关闭",null).create();if(list.isEmpty()){TextView title=text("还没有自定义画笔",15,TEXT);title.setGravity(Gravity.CENTER);TextView hint=text("从“画笔设计”创建并保存后，会显示在这里。",12,MUTED);hint.setGravity(Gravity.CENTER);rows.addView(title,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));rows.addView(hint,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));}for(BrushSettings brush:list){LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(10),dp(4),dp(6),dp(4));row.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_2,StudioDesign.RADIUS_CONTROL,StudioDesign.BORDER,1));TextView label=text(brush.presetName,14,TEXT);label.setSingleLine(true);label.setGravity(Gravity.CENTER_VERTICAL);row.addView(label,new LinearLayout.LayoutParams(0,dp(44),1f));Button rename=miniButton("重命名");rename.setOnClickListener(v->showBrushRenameDialog(brush.presetName,dialog));Button delete=miniButton("删除");StudioDesign.styleButton(delete,StudioDesign.ButtonKind.DANGER,false);delete.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("删除画笔").setMessage("只删除“"+brush.presetName+"”，其他画笔不会受影响。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{canvasView.deleteCustomBrush(brush);rebuildBrushInspector();dialog.dismiss();showBrushManager();}).show());row.addView(rename,new LinearLayout.LayoutParams(dp(82),dp(38)));row.addView(delete,new LinearLayout.LayoutParams(dp(70),dp(38)));LinearLayout.LayoutParams rowParams=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(52));rowParams.setMargins(0,dp(3),0,dp(3));rows.addView(row,rowParams);}dialog.setOnDismissListener(d->restoreMainToolInteraction());dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(dp(560),ViewGroup.LayoutParams.WRAP_CONTENT);}
     private void showBrushRenameDialog(String oldName,Dialog manager){EditText name=new EditText(this);name.setText(oldName);StudioDesign.styleInput(name);new AlertDialog.Builder(this).setTitle("重命名画笔").setView(name).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{String n=name.getText().toString().trim();if(canvasView.renameCustomBrush(oldName,n)){rebuildBrushInspector();manager.dismiss();showBrushManager();}else toast("名称为空或已经存在");}).show();}
-    private void restoreMainToolInteraction(){if(canvasView!=null)canvasView.cancelTransientInput();Button[] buttons={toolBrushButton,toolEraserButton,toolPickerButton,toolFillButton,toolShapeButton,toolSelectButton,toolTextButton,toolGuideButton,toolPenButton,toolImageButton};for(Button button:buttons)if(button!=null){button.setEnabled(true);button.setClickable(true);}updateToolSelection();}
+    private void restoreMainToolInteraction(){if(canvasView!=null)canvasView.cancelTransientInput();Button[] buttons={toolBrushButton,toolEraserButton,toolPickerButton,toolFillButton,toolShapeButton,toolSelectButton,toolSubjectButton,toolTextButton,toolGuideButton,toolPenButton,toolImageButton,toolFilterButton};for(Button button:buttons)if(button!=null){button.setEnabled(true);button.setClickable(true);}updateToolSelection();}
 
     private View buildBrushInspectorPage() {
         ScrollView scroll = new ScrollView(this);
@@ -867,7 +954,7 @@ public final class MainActivity extends Activity {
         actions.setColumnCount(3);
         layerAddButton=addLayerAction(actions,"新建",StudioIconDrawable.Icon.PLUS,StudioDesign.ButtonKind.SECONDARY,v -> { recordGlobalChange(); canvasView.addLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
         layerDuplicateButton=addLayerAction(actions,"复制",StudioIconDrawable.Icon.COPY,StudioDesign.ButtonKind.TERTIARY,v -> { recordGlobalChange(); canvasView.duplicateLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
-        addLayerAction(actions,"删除",StudioIconDrawable.Icon.DELETE,StudioDesign.ButtonKind.DANGER,v -> { recordGlobalChange(); canvasView.deleteLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
+        addLayerAction(actions,"删除",StudioIconDrawable.Icon.DELETE,StudioDesign.ButtonKind.DANGER,v -> { recordGlobalChange();AnimationFrame frame=canvasView.currentFrame();int track=frame.currentLayer().trackId;canvasView.deleteLayer();if(track==0&&frame.hasReference())frame.setReference(null,false);refreshLayers();refreshCurrentThumbnail();scheduleAutosave(); });
         layerUpButton=addLayerAction(actions,"上移",StudioIconDrawable.Icon.UP,StudioDesign.ButtonKind.TERTIARY,v -> { recordGlobalChange(); canvasView.moveLayer(1); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
         layerDownButton=addLayerAction(actions,"下移",StudioIconDrawable.Icon.DOWN,StudioDesign.ButtonKind.TERTIARY,v -> { recordGlobalChange(); canvasView.moveLayer(-1); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
         layerVisibilityButton=addLayerAction(actions,"隐藏",StudioIconDrawable.Icon.EYE,StudioDesign.ButtonKind.TERTIARY,v -> { recordGlobalChange(); canvasView.toggleLayerVisible(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
@@ -1227,8 +1314,8 @@ public final class MainActivity extends Activity {
         int index = canvasView.currentIndex();
         if (index < 0 || index >= timelineItems.size() || index >= canvasView.frames().size()) return;
         ImageView image = (ImageView) timelineItems.get(index).getChildAt(0);
-        recycleImageView(image);
-        image.setTag(canvasView.frames().get(index));image.setPadding(0,0,0,0);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setImageBitmap(makeThumbnail(canvasView.frames().get(index)));image.setContentDescription("第 "+(index+1)+" 帧预览");
+        AnimationFrame frame=canvasView.frames().get(index);int generation=++thumbnailGeneration;
+        recycleImageView(image);image.setTag(frame);image.setScaleType(ImageView.ScaleType.CENTER_INSIDE);image.setImageDrawable(new StudioIconDrawable(this,StudioIconDrawable.Icon.IMAGE,android.content.res.ColorStateList.valueOf(StudioDesign.TEXT_TERTIARY),20));image.setContentDescription("第 "+(index+1)+" 帧预览正在更新");queueThumbnail(frame,index,generation);
         TextView label = (TextView) timelineItems.get(index).getChildAt(1);
         label.setText((index + 1) + " · " + canvasView.currentFrame().durationMs + "ms");
         updateTimelineSelection();
@@ -1298,7 +1385,7 @@ public final class MainActivity extends Activity {
             FrameLayer layer = frame.layers.get(i);
             LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(6),dp(4),dp(4),dp(4));
             boolean active=i==frame.selectedLayer;row.setBackground(StudioDesign.shape(this,active?StudioDesign.ACCENT_SOFT:StudioDesign.SURFACE_2,StudioDesign.RADIUS_CONTROL,active?StudioDesign.ACCENT:StudioDesign.BORDER,1));
-            ImageView thumbnail=new ImageView(this);thumbnail.setScaleType(ImageView.ScaleType.CENTER_INSIDE);thumbnail.setPadding(dp(14),dp(8),dp(14),dp(8));thumbnail.setBackgroundColor(StudioDesign.SURFACE_3);thumbnail.setImageDrawable(new StudioIconDrawable(this,StudioIconDrawable.Icon.LAYERS,android.content.res.ColorStateList.valueOf(StudioDesign.TEXT_TERTIARY),16));thumbnail.setContentDescription(layer.name+" 缩略图正在载入");row.addView(thumbnail,new LinearLayout.LayoutParams(dp(48),dp(36)));queueLayerThumbnail(layer,thumbnail,layerGeneration);
+            ImageView thumbnail=new ImageView(this);thumbnail.setTag(layer);thumbnail.setScaleType(ImageView.ScaleType.CENTER_INSIDE);thumbnail.setPadding(dp(14),dp(8),dp(14),dp(8));thumbnail.setBackgroundColor(StudioDesign.SURFACE_3);thumbnail.setImageDrawable(new StudioIconDrawable(this,StudioIconDrawable.Icon.LAYERS,android.content.res.ColorStateList.valueOf(StudioDesign.TEXT_TERTIARY),16));thumbnail.setContentDescription(layer.name+" 缩略图正在载入");row.addView(thumbnail,new LinearLayout.LayoutParams(dp(48),dp(36)));queueLayerThumbnail(layer,thumbnail,layerGeneration);
             LinearLayout copy=new LinearLayout(this);copy.setOrientation(LinearLayout.VERTICAL);copy.setPadding(dp(10),0,dp(4),0);TextView label=text(layer.name,13,active?TEXT:MUTED);label.setSingleLine(true);TextView metadata=text((layer.visible?"可见":"已隐藏")+(layer.locked?" · 已锁定":""),11,MUTED);copy.addView(label,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(22)));copy.addView(metadata,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(16)));row.addView(copy,new LinearLayout.LayoutParams(0,dp(40),1f));
             Button visibility=iconButton(layer.visible?StudioIconDrawable.Icon.EYE:StudioIconDrawable.Icon.EYE_OFF,layer.visible?"隐藏图层":"显示图层");visibility.setOnClickListener(v->{recordGlobalChange();canvasView.toggleLayerVisible(index);refreshLayers();refreshCurrentThumbnail();scheduleAutosave();});row.addView(visibility,new LinearLayout.LayoutParams(dp(38),dp(34)));
             Button lock=iconButton(layer.locked?StudioIconDrawable.Icon.LOCK:StudioIconDrawable.Icon.UNLOCK,layer.locked?"解锁图层":"锁定图层");lock.setOnClickListener(v->{recordGlobalChange();canvasView.selectLayer(index);canvasView.toggleLayerLocked();refreshLayers();scheduleAutosave();});row.addView(lock,new LinearLayout.LayoutParams(dp(38),dp(34)));
@@ -1356,6 +1443,7 @@ public final class MainActivity extends Activity {
     private void requestLayerDragInterception(View child,boolean disallow){for(ViewParent parent=child.getParent();parent!=null;parent=parent.getParent())parent.requestDisallowInterceptTouchEvent(disallow);}
 
     private void queueLayerThumbnail(FrameLayer layer,ImageView view,int generation){layerThumbnailExecutor.execute(()->{Bitmap bitmap;try{bitmap=layer.safeThumbnailBitmap(dp(48),dp(34));}catch(Exception ignored){return;}runOnUiThread(()->{if(generation!=layerThumbnailGeneration||!view.isAttachedToWindow()){bitmap.recycle();return;}recycleImageView(view);view.setPadding(0,0,0,0);view.setImageBitmap(bitmap);view.setContentDescription(layer.name+" 缩略图");});});}
+    private void refreshCurrentLayerThumbnail(){if(layerInspectorView==null||layerInspectorView.getVisibility()!=View.VISIBLE||layerList==null)return;FrameLayer selected=canvasView.currentFrame().currentLayer();for(int i=0;i<layerList.getChildCount();i++){View row=layerList.getChildAt(i);if(!(row instanceof ViewGroup)||((ViewGroup)row).getChildCount()==0)continue;View first=((ViewGroup)row).getChildAt(0);if(first instanceof ImageView&&first.getTag()==selected){queueLayerThumbnail(selected,(ImageView)first,layerThumbnailGeneration);return;}}}
     private void recycleLayerThumbnails(){if(layerList==null)return;for(int i=0;i<layerList.getChildCount();i++){View row=layerList.getChildAt(i);if(row instanceof ViewGroup&&((ViewGroup)row).getChildCount()>0&&((ViewGroup)row).getChildAt(0) instanceof ImageView)recycleImageView((ImageView)((ViewGroup)row).getChildAt(0));}}
 
     private void togglePlayback() {
@@ -1417,27 +1505,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showNewProjectDialog() {
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(6), dp(24), 0);
-        EditText width = numberInput("宽度，例如 1280", "1280");
-        EditText height = numberInput("高度，例如 720", "720");
-        content.addView(width); content.addView(height);
-        new AlertDialog.Builder(this).setTitle("新建动画工程").setView(content).setNegativeButton("取消", null)
-                .setPositiveButton("新建", (d, w) -> {
-                    try {
-                        int cw = Integer.parseInt(width.getText().toString());
-                        int ch = Integer.parseInt(height.getText().toString());
-                        if (cw < 64 || ch < 64 || cw > 4096 || ch > 4096 || (long) cw * ch > 12_000_000L) {
-                            toast("尺寸需在 64–4096 之间，且不超过 1200 万像素"); return;
-                        }
-                        List<AnimationFrame> frames = new ArrayList<>();
-                        AnimationFrame frame = new AnimationFrame(cw, ch);
-                        frame.durationMs = defaultDuration(); frames.add(frame);
-                        recordGlobalChange(); canvasView.setFrames(frames); loopStart = 0; loopEnd = 0;
-                        refreshTimeline(); scheduleAutosave();
-                    } catch (NumberFormatException e) { toast("请输入有效尺寸"); }
-                }).show();
+        showProjectModeChoice();
     }
 
     private EditText numberInput(String hint, String value) {
@@ -1450,10 +1518,13 @@ public final class MainActivity extends Activity {
     private void openGifPicker() { openPicker("image/gif", REQUEST_IMPORT_GIF); }
     private void openVideoPicker() { openPicker("video/*", REQUEST_IMPORT_VIDEO); }
     private void openImagePicker() {
+        openImagePicker(REQUEST_INSERT_IMAGE);
+    }
+    private void openImagePicker(int requestCode) {
         stopPlayback(); Intent intent;
         if (Build.VERSION.SDK_INT >= 33) intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
         else intent = new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
-        intent.setType("image/*"); startActivityForResult(intent, REQUEST_INSERT_IMAGE);
+        intent.setType("image/*"); startActivityForResult(intent, requestCode);
     }
     private void openProjectPicker() { openPicker("application/zip", REQUEST_OPEN_PROJECT); }
     private void openBrushPicker() {
@@ -1495,8 +1566,9 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) {if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){projectLibraryImportPending=false;showProjectBrowser();}if(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)timelineTrackImportPending=false;return;}
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){projectLibraryImportPending=false;showProjectBrowser();}if(requestCode==REQUEST_NEW_PAINTING_IMAGE){pendingPaintingProjectName=null;showProjectBrowser();}if(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)timelineTrackImportPending=false;return;}
         Uri uri = data.getData();
+        if(requestCode==REQUEST_SAVE_SUBJECT_DIAGNOSTIC){String report=pendingSubjectDiagnostic;if(report==null)return;try(OutputStream output=getContentResolver().openOutputStream(uri,"wt")){if(output==null)throw new IOException("无法打开保存位置");output.write(report.getBytes(StandardCharsets.UTF_8));pendingSubjectDiagnostic=null;toast("选取主体诊断文件已保存");}catch(Exception error){toast("诊断文件保存失败："+safeMessage(error));}return;}
         if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){requestImportedProjectName(uri,requestCode==REQUEST_IMPORT_GIF);return;}
         if (requestCode == REQUEST_OPEN_PROJECT || requestCode == REQUEST_SAVE_PROJECT) rememberProjectUri(uri, data.getFlags());
         if (requestCode == REQUEST_IMPORT_GIF) prepareMediaImport(uri,true);
@@ -1508,15 +1580,13 @@ public final class MainActivity extends Activity {
         else if (requestCode == REQUEST_EXPORT_CURRENT_PNG) exportCurrentFramePng(uri);
         else if (requestCode == REQUEST_IMPORT_BRUSH) importBrush(uri);
         else if (requestCode == REQUEST_INSERT_IMAGE) insertImage(uri);
+        else if (requestCode == REQUEST_NEW_PAINTING_IMAGE) showPaintingImageOptions(uri);
     }
 
     private void insertImage(Uri uri) {
-        try (InputStream input = getContentResolver().openInputStream(uri)) {
-            Bitmap bitmap = BitmapFactory.decodeStream(input);
-            if (bitmap == null) throw new IllegalArgumentException("图片无法解析");
-            canvasView.insertImage(bitmap); bitmap.recycle(); refreshCurrentThumbnail(); scheduleAutosave();showImageTransformPanel();
-            toast("图片已插入当前帧的当前图层");
-        } catch (Exception e) { toast("插入图片失败：" + safeMessage(e)); }
+        final int requiredWidth=canvasView.currentFrame().width(),requiredHeight=canvasView.currentFrame().height();
+        setBusy(true,"正在优化并插入图片…");
+        new Thread(()->{try{BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;try(InputStream input=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(input,null,bounds);}int sample=1;while(bounds.outWidth/(sample*2)>=requiredWidth&&bounds.outHeight/(sample*2)>=requiredHeight)sample*=2;BitmapFactory.Options options=new BitmapFactory.Options();options.inSampleSize=Math.max(1,sample);options.inPreferredConfig=Bitmap.Config.ARGB_8888;options.inMutable=false;Bitmap bitmap;try(InputStream input=getContentResolver().openInputStream(uri)){bitmap=BitmapFactory.decodeStream(input,null,options);}if(bitmap==null)throw new IllegalArgumentException("图片无法解析");runOnUiThread(()->{try{canvasView.insertImage(bitmap);refreshCurrentThumbnail();scheduleAutosave();showImageTransformPanel();setBusy(false,null);toast("图片已插入当前帧的当前图层");}finally{bitmap.recycle();}});}catch(Exception e){runOnUiThread(()->{setBusy(false,null);toast("插入图片失败："+safeMessage(e));});}},"image-decode").start();
     }
 
     private void showTextInsertDialog(float x, float y) {
@@ -1582,10 +1652,10 @@ public final class MainActivity extends Activity {
             LinearLayout caption=new LinearLayout(this);caption.setGravity(Gravity.CENTER_VERTICAL);caption.setPadding(dp(8),dp(2),0,0);LinearLayout textBlock=new LinearLayout(this);textBlock.setOrientation(LinearLayout.VERTICAL);TextView title=text(name,14,TEXT);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));TextView modified=text(new java.text.SimpleDateFormat("MM-dd  HH:mm",Locale.getDefault()).format(new Date(file.lastModified())),11,MUTED);textBlock.addView(title,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(23)));textBlock.addView(modified,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(19)));caption.addView(textBlock,new LinearLayout.LayoutParams(0,dp(44),1f));Button duplicate=iconButton(StudioIconDrawable.Icon.COPY,"复制 "+name);caption.addView(duplicate,new LinearLayout.LayoutParams(dp(40),dp(40)));Button delete=iconButton(StudioIconDrawable.Icon.DELETE,"删除 "+name);StudioDesign.styleButton(delete,StudioDesign.ButtonKind.DANGER,false);caption.addView(delete,new LinearLayout.LayoutParams(dp(40),dp(40)));card.addView(caption);
             View.OnClickListener open=v->{dialog.dismiss();loadManagedProject(file,name);};card.setOnClickListener(open);cover.setOnClickListener(open);title.setOnClickListener(open);duplicate.setOnClickListener(v->{dialog.dismiss();copyManagedProject(file,name);});delete.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("删除项目").setMessage("确定删除“"+name+"”吗？此操作无法撤销。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{file.delete();managedPreviewFile(file).delete();dialog.dismiss();showProjectBrowser();}).show());GridLayout.LayoutParams cp=new GridLayout.LayoutParams();cp.width=cardWidth;cp.height=dp(184);cp.setMargins(dp(8),dp(8),dp(8),dp(8));grid.addView(card,cp);
         }
-        LinearLayout footer=new LinearLayout(this);footer.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);footer.setPadding(0,dp(12),0,0);Button create=toolbarButton("创建项目",StudioIconDrawable.Icon.PLUS,StudioDesign.ButtonKind.PRIMARY),importButton=toolbarButton("导入 GIF / 视频",StudioIconDrawable.Icon.IMPORT,StudioDesign.ButtonKind.SECONDARY);footer.addView(importButton,new LinearLayout.LayoutParams(dp(180),dp(44)));LinearLayout.LayoutParams createParams=new LinearLayout.LayoutParams(dp(150),dp(44));createParams.setMargins(dp(12),0,0,0);footer.addView(create,createParams);root.addView(footer,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(64)));create.setOnClickListener(v->{dialog.dismiss();showManagedNewProjectDialog();});importButton.setOnClickListener(v->{dialog.dismiss();showProjectImportChoice();});dialog.setContentView(root);dialog.setCancelable(false);dialog.show();Window window=dialog.getWindow();if(window!=null){window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT);window.setStatusBarColor(StudioDesign.BG_APP);window.setNavigationBarColor(StudioDesign.BG_APP);}
+        LinearLayout footer=new LinearLayout(this);footer.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);footer.setPadding(0,dp(12),0,0);Button create=toolbarButton("新建项目",StudioIconDrawable.Icon.PLUS,StudioDesign.ButtonKind.PRIMARY);footer.addView(create,new LinearLayout.LayoutParams(dp(160),dp(44)));root.addView(footer,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(64)));create.setOnClickListener(v->{dialog.dismiss();showProjectModeChoice();});dialog.setContentView(root);dialog.setCancelable(false);dialog.show();Window window=dialog.getWindow();if(window!=null){window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT);window.setStatusBarColor(StudioDesign.BG_APP);window.setNavigationBarColor(StudioDesign.BG_APP);}
     }
 
-    private void showManagedNewProjectDialog(){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(24),dp(8),dp(24),dp(4));EditText name=new EditText(this);name.setHint("项目名称");name.setText(nextDefaultProjectName());StudioDesign.styleInput(name);String[] presets={"1920 × 1080 · Full HD","1280 × 720 · HD","1080 × 1080 · 方形","2048 × 1536 · 平板","自定义"};Spinner resolution=styledSpinner(presets);EditText width=numberInput("宽度","1920"),height=numberInput("高度","1080");resolution.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{int[][] sizes={{1920,1080},{1280,720},{1080,1080},{2048,1536}};if(p<sizes.length){width.setText(String.valueOf(sizes[p][0]));height.setText(String.valueOf(sizes[p][1]));}}));content.addView(name,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));LinearLayout.LayoutParams resolutionParams=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44));resolutionParams.setMargins(0,dp(8),0,dp(4));content.addView(resolution,resolutionParams);content.addView(width);content.addView(height);new AlertDialog.Builder(this).setTitle("创建项目").setView(content).setNegativeButton("返回",(d,w)->showProjectBrowser()).setPositiveButton("创建",(d,w)->{try{String projectName=name.getText().toString().trim();int cw=Integer.parseInt(width.getText().toString()),ch=Integer.parseInt(height.getText().toString());if(projectName.isEmpty()||cw<64||ch<64||cw>4096||ch>4096||(long)cw*ch>12_000_000L){toast("请填写名称和有效画布尺寸");showProjectBrowser();return;}File file=managedProjectFile(projectName);if(file.exists()){toast("项目名称已经存在");showProjectBrowser();return;}resetProjectUiState();List<AnimationFrame> frames=new ArrayList<>();AnimationFrame frame=new AnimationFrame(cw,ch);frame.durationMs=defaultDuration();frames.add(frame);canvasView.setFrames(frames);loopStart=loopEnd=0;currentProjectName=projectName;currentManagedProject=file;refreshTimeline();saveManagedProject(file,true);}catch(Exception e){toast("无法创建项目");showProjectBrowser();}}).show();}
+    private void showManagedNewProjectDialog(String mode){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(24),dp(8),dp(24),dp(4));EditText name=new EditText(this);name.setHint("项目名称");name.setText(nextDefaultProjectName());StudioDesign.styleInput(name);String[] presets={"1920 × 1080 · 16:9","1280 × 720 · 16:9","1080 × 1080 · 1:1","2048 × 1536 · 4:3","1080 × 1350 · 4:5","自定义"};Spinner resolution=styledSpinner(presets);EditText width=numberInput("宽度","1920"),height=numberInput("高度","1080");resolution.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{int[][] sizes={{1920,1080},{1280,720},{1080,1080},{2048,1536},{1080,1350}};if(p<sizes.length){width.setText(String.valueOf(sizes[p][0]));height.setText(String.valueOf(sizes[p][1]));}}));content.addView(name,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));LinearLayout.LayoutParams resolutionParams=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44));resolutionParams.setMargins(0,dp(8),0,dp(4));content.addView(resolution,resolutionParams);content.addView(width);content.addView(height);new AlertDialog.Builder(this).setTitle(MODE_PAINTING.equals(mode)?"创建绘画项目":"创建动画项目").setView(content).setNegativeButton("返回",(d,w)->showProjectModeChoice()).setPositiveButton("创建",(d,w)->{try{String projectName=name.getText().toString().trim();int cw=Integer.parseInt(width.getText().toString()),ch=Integer.parseInt(height.getText().toString());if(projectName.isEmpty()||cw<64||ch<64||cw>4096||ch>4096||(long)cw*ch>12_000_000L){toast("请填写名称和有效画布尺寸");showProjectBrowser();return;}File file=managedProjectFile(projectName);if(file.exists()){toast("项目名称已经存在");showProjectBrowser();return;}resetProjectUiState();List<AnimationFrame> frames=new ArrayList<>();AnimationFrame frame=new AnimationFrame(cw,ch);frame.durationMs=defaultDuration();frames.add(frame);canvasView.setFrames(frames);loopStart=loopEnd=0;currentProjectName=projectName;currentManagedProject=file;applyProjectMode(mode);refreshTimeline();saveManagedProject(file,true);}catch(Exception e){toast("无法创建项目");showProjectBrowser();}}).show();}
 
     private void showProjectImportChoice(){new AlertDialog.Builder(this).setTitle("导入为新项目").setItems(new String[]{"导入 GIF","导入视频"},(d,which)->{projectLibraryImportPending=true;if(which==0)openGifPicker();else openVideoPicker();}).setNegativeButton("返回",(d,w)->showProjectBrowser()).show();}
     private void requestImportedProjectName(Uri uri,boolean gif){EditText name=new EditText(this);name.setText(nextDefaultProjectName());name.setSelectAllOnFocus(true);StudioDesign.styleInput(name);new AlertDialog.Builder(this).setTitle("输入项目名称").setView(name).setNegativeButton("返回",(d,w)->{projectLibraryImportPending=false;showProjectBrowser();}).setPositiveButton("开始导入",(d,w)->{String value=name.getText().toString().trim();if(value.isEmpty())value=nextDefaultProjectName();if(managedProjectFile(value).exists()){toast("项目名称已经存在");projectLibraryImportPending=false;showProjectBrowser();return;}newProjectImportResetPending=true;pendingManagedImportName=value;projectLibraryImportPending=false;prepareMediaImport(uri,gif);}).show();}
@@ -1649,6 +1719,29 @@ public final class MainActivity extends Activity {
         String segment = uri.getLastPathSegment();
         return segment == null ? "ImportedBrush.myb" : segment;
     }
+
+    private void showProjectModeChoice(){
+        LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(28),dp(24),dp(28),dp(22));root.setBackgroundColor(StudioDesign.BG_APP);
+        TextView heading=text("选择创作工作区",24,TEXT);heading.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));root.addView(heading,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));root.addView(text("绘画模式专注单幅作品；动画模式保留完整的 1.0.2 时间线。",13,MUTED),new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(38)));
+        LinearLayout cards=new LinearLayout(this);root.addView(cards,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f));final AlertDialog[] holder=new AlertDialog[1];View painting=buildProjectModeCard(false,()->holder[0].dismiss()),animation=buildProjectModeCard(true,()->holder[0].dismiss());LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1f);lp.setMargins(0,dp(8),dp(8),dp(4));cards.addView(painting,lp);LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1f);rp.setMargins(dp(8),dp(8),0,dp(4));cards.addView(animation,rp);
+        Button back=toolbarButton("返回项目库",StudioIconDrawable.Icon.LEFT,StudioDesign.ButtonKind.TERTIARY);back.setOnClickListener(v->{holder[0].dismiss();showProjectBrowser();});root.addView(back,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));AlertDialog dialog=new AlertDialog.Builder(this).setView(root).create();holder[0]=dialog;dialog.setOnCancelListener(d->showProjectBrowser());dialog.show();if(dialog.getWindow()!=null){dialog.getWindow().setLayout(Math.min(dp(900),getResources().getDisplayMetrics().widthPixels-dp(48)),Math.min(dp(590),getResources().getDisplayMetrics().heightPixels-dp(56)));dialog.getWindow().setBackgroundDrawable(StudioDesign.shape(this,StudioDesign.BG_APP,StudioDesign.RADIUS_PANEL,StudioDesign.BORDER_STRONG,1));}
+    }
+
+    private View buildProjectModeCard(boolean animation,Runnable dismiss){LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(22),dp(20),dp(22),dp(18));card.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_2,StudioDesign.RADIUS_PANEL,animation?StudioDesign.ACCENT:StudioDesign.BORDER_STRONG,animation?2:1));card.setElevation(dp(3));ImageView icon=new ImageView(this);icon.setPadding(dp(10),dp(10),dp(10),dp(10));icon.setImageDrawable(new StudioIconDrawable(this,animation?StudioIconDrawable.Icon.PLAY:StudioIconDrawable.Icon.BRUSH,android.content.res.ColorStateList.valueOf(animation?ACCENT:TEXT),28));card.addView(icon,new LinearLayout.LayoutParams(dp(54),dp(54)));TextView title=text(animation?"动画模式":"绘画模式",20,TEXT);title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",0));card.addView(title,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(40)));card.addView(text(animation?"逐帧、多轨时间线、洋葱皮，并支持 GIF / 视频导入。":"单画布多图层绘制，可从原图或优化图片开始。",13,MUTED),new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(70)));String[] features=animation?new String[]{"时间线与多轨道","GIF / 视频素材","播放、洋葱皮与导出"}:new String[]{"纯净单画布工作区","图片原图或优化导入","完整图层、笔刷与变形"};for(String feature:features)card.addView(text("✓  "+feature,12,TEXT),new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(34)));card.addView(new Space(this),new LinearLayout.LayoutParams(1,0,1f));Button blank=toolbarButton("创建空白画布",StudioIconDrawable.Icon.PLUS,StudioDesign.ButtonKind.PRIMARY);blank.setOnClickListener(v->{dismiss.run();showManagedNewProjectDialog(animation?MODE_ANIMATION:MODE_PAINTING);});card.addView(blank,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));Button imported=toolbarButton(animation?"导入 GIF / 视频":"从图片开始",StudioIconDrawable.Icon.IMPORT,StudioDesign.ButtonKind.SECONDARY);imported.setOnClickListener(v->{dismiss.run();if(animation)showProjectImportChoice();else requestPaintingProjectName();});LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(42));ip.setMargins(0,dp(8),0,0);card.addView(imported,ip);return card;}
+
+    private void requestPaintingProjectName(){EditText name=new EditText(this);name.setText(nextDefaultProjectName());name.setSelectAllOnFocus(true);StudioDesign.styleInput(name);new AlertDialog.Builder(this).setTitle("图片项目名称").setView(name).setNegativeButton("返回",(d,w)->showProjectModeChoice()).setPositiveButton("选择图片",(d,w)->{String value=name.getText().toString().trim();if(value.isEmpty())value=nextDefaultProjectName();if(managedProjectFile(value).exists()){toast("项目名称已经存在");showProjectBrowser();return;}pendingPaintingProjectName=value;openImagePicker(REQUEST_NEW_PAINTING_IMAGE);}).show();}
+    private void showPaintingImageOptions(Uri uri){new AlertDialog.Builder(this).setTitle("图片导入方式").setItems(new String[]{"保持原图 · 不压缩","优化尺寸 · 最长边不超过 2048"},(d,which)->createPaintingProjectFromImage(uri,which==1)).setNegativeButton("取消",(d,w)->{pendingPaintingProjectName=null;showProjectBrowser();}).show();}
+    private void createPaintingProjectFromImage(Uri uri,boolean compress){
+        final String name=pendingPaintingProjectName;pendingPaintingProjectName=null;if(name==null){showProjectBrowser();return;}setBusy(true,"正在导入图片…");
+        new Thread(()->{Bitmap decoded=null,source=null,bitmap=null;try{
+            int orientation=readImageOrientation(uri);
+            try(InputStream input=getContentResolver().openInputStream(uri)){decoded=BitmapFactory.decodeStream(input);}
+            if(decoded==null)throw new IllegalArgumentException("图片无法解析");source=applyImageOrientation(decoded,orientation);if(source!=decoded){decoded.recycle();decoded=null;}
+            int width=source.getWidth(),height=source.getHeight();if(!compress&&(width>4096||height>4096||(long)width*height>12_000_000L))throw new IllegalArgumentException("原图超过安全上限，请选择优化尺寸");float scale=compress?Math.min(1f,Math.min(2048f/Math.max(width,height),(float)Math.sqrt(12_000_000d/((double)width*height)))):1f;int tw=Math.max(64,Math.round(width*scale)),th=Math.max(64,Math.round(height*scale));bitmap=(tw==width&&th==height)?source:Bitmap.createScaledBitmap(source,tw,th,true);AnimationFrame frame=new AnimationFrame(tw,th);new Canvas(frame.layers.get(0).editBitmap()).drawBitmap(bitmap,0,0,new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG));List<AnimationFrame> frames=new ArrayList<>();frames.add(frame);File file=managedProjectFile(name);runOnUiThread(()->{resetProjectUiState();canvasView.setFrames(frames);loopStart=loopEnd=0;currentProjectName=name;currentManagedProject=file;applyProjectMode(MODE_PAINTING);refreshTimeline();saveManagedProject(file,true);});
+        }catch(Exception e){runOnUiThread(()->{failBusy("图片导入失败："+safeMessage(e));showProjectBrowser();});}finally{if(bitmap!=null&&bitmap!=source)bitmap.recycle();if(source!=null)source.recycle();if(decoded!=null&&!decoded.isRecycled())decoded.recycle();}},"painting-image-import").start();
+    }
+    private int readImageOrientation(Uri uri){try(InputStream input=getContentResolver().openInputStream(uri)){if(input==null)return ExifInterface.ORIENTATION_NORMAL;return new ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION,ExifInterface.ORIENTATION_NORMAL);}catch(Exception ignored){return ExifInterface.ORIENTATION_NORMAL;}}
+    private static Bitmap applyImageOrientation(Bitmap source,int orientation){android.graphics.Matrix matrix=new android.graphics.Matrix();switch(orientation){case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:matrix.setScale(-1,1);break;case ExifInterface.ORIENTATION_ROTATE_180:matrix.setRotate(180);break;case ExifInterface.ORIENTATION_FLIP_VERTICAL:matrix.setScale(1,-1);break;case ExifInterface.ORIENTATION_TRANSPOSE:matrix.setRotate(90);matrix.postScale(-1,1);break;case ExifInterface.ORIENTATION_ROTATE_90:matrix.setRotate(90);break;case ExifInterface.ORIENTATION_TRANSVERSE:matrix.setRotate(-90);matrix.postScale(-1,1);break;case ExifInterface.ORIENTATION_ROTATE_270:matrix.setRotate(-90);break;default:return source;}return Bitmap.createBitmap(source,0,0,source.getWidth(),source.getHeight(),matrix,true);}
 
     private static final class MediaImportOptions {
         int width, height, fps, sourceWidth, sourceHeight, sourceFps, sourceFrames, durationMs, sourceRotation;
@@ -1765,7 +1858,7 @@ public final class MainActivity extends Activity {
                     frame.durationMs = preserveTiming&&timeline.delaysMs.length==count?timeline.delaysMs[i]:Math.max(10,Math.round(1000f/options.fps));
                     int timeMs = preserveTiming&&timeline.timesMs.length==count?timeline.timesMs[i]:(count==1?0:(int)((long)i*duration/count));
                     Bitmap decoded=renderGifFrame(gifMovie,timeMs,width,height);
-                    try{frame.setReferenceCache(FrameDiskCache.writeRaw(decoded));}finally{decoded.recycle();}
+                    try{frame.layers.get(0).setCacheFile(FrameDiskCache.writeRaw(decoded));}finally{decoded.recycle();}
                     imported.add(frame);
                     if(i%Math.max(1,count/20)==0)writeImportTrace("INDEX_FRAME="+i+"/"+count,uri,options,null);
                     if (i % Math.max(1, count / 30) == 0) updateImportProgress("正在建立无损帧索引", 40 + i * 55 / count);
@@ -1819,8 +1912,8 @@ public final class MainActivity extends Activity {
                     Bitmap scaled = scaleBitmapToFit(oriented, width, height);
                     Bitmap reference=scaled;if(scaled!=oriented)oriented.recycle();
                     AnimationFrame frame = new AnimationFrame(width, height);
-                    frame.durationMs = Math.max(10,Math.round(1000f/options.fps));frame.setReference(reference,false);imported.add(frame);
-                    pendingWrites.add(cacheWorkers.submit(frame::cacheVideoReferenceAndRelease));
+                    frame.durationMs = Math.max(10,Math.round(1000f/options.fps));frame.layers.get(0).setBitmap(reference);imported.add(frame);
+                    pendingWrites.add(cacheWorkers.submit(frame.layers.get(0)::cacheAndRelease));
                     if(pendingWrites.size()>=3)pendingWrites.remove(0).get();
                     if (i % Math.max(1, count / 50) == 0) updateImportProgress("硬件解码并行无损缓存", 5 + i * 90 / count);
                 }
@@ -1871,7 +1964,7 @@ public final class MainActivity extends Activity {
 
     private void acceptImported(List<AnimationFrame> imported, String message) {
         if (timelineTrackImportPending) { insertImportedIntoTrack(imported, message); return; }
-        if(newProjectImportResetPending){resetProjectUiState();newProjectImportResetPending=false;} recordGlobalChange(); canvasView.setFrames(imported); loopStart = 0; loopEnd = imported.size() - 1;
+        if(newProjectImportResetPending){resetProjectUiState();newProjectImportResetPending=false;applyProjectMode(MODE_ANIMATION);} recordGlobalChange(); canvasView.setFrames(imported); loopStart = 0; loopEnd = imported.size() - 1;
         hideImportProgress(); setBusy(false, null); refreshTimeline(); scheduleAutosave(); toast(message);
         if(pendingManagedImportName!=null){currentProjectName=pendingManagedImportName;currentManagedProject=managedProjectFile(currentProjectName);pendingManagedImportName=null;saveManagedProject(currentManagedProject,true);}
     }
@@ -1937,7 +2030,7 @@ public final class MainActivity extends Activity {
 
     private void applyProject(ProjectIO.Project project, String message) {
         canvasView.setFrames(project.frames); fps = project.fps; loopStart = project.loopStart; loopEnd = project.loopEnd;
-        setBusy(false, null); refreshTimeline(); toast(message);
+        applyProjectMode(project.mode); setBusy(false, null); refreshTimeline(); toast(message);
     }
 
     private void exportCurrentFramePng(Uri uri){
@@ -2011,16 +2104,20 @@ public final class MainActivity extends Activity {
         if (autosaving || canvasView == null) return;
         if (canvasView.isDrawing()) { autosaveHandler.postDelayed(autosaveRunnable, 1000); return; }
         autosaving = true;
-        List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
+        List<AnimationFrame> source = new ArrayList<>(canvasView.frames());
         int saveFps = fps, saveStart = loopStart, saveEnd = loopEnd;
         new Thread(() -> {
+            List<AnimationFrame> copy = null;
             File temporary = new File(getFilesDir(), "autosave.framecanvas.tmp");
-            try (OutputStream output = new FileOutputStream(temporary)) {
-                ProjectIO.save(output, copy, saveFps, saveStart, saveEnd);
-                if (autosaveFile.exists() && !autosaveFile.delete()) throw new IllegalStateException("无法更新自动保存");
-                if (!temporary.renameTo(autosaveFile)) throw new IllegalStateException("无法完成自动保存");
+            try {
+                copy = ProjectIO.snapshot(source);
+                try (OutputStream output = new FileOutputStream(temporary)) {
+                    ProjectIO.save(output, copy, saveFps, saveStart, saveEnd);
+                    if (autosaveFile.exists() && !autosaveFile.delete()) throw new IllegalStateException("无法更新自动保存");
+                    if (!temporary.renameTo(autosaveFile)) throw new IllegalStateException("无法完成自动保存");
+                }
             } catch (Exception ignored) { }
-            finally { if (temporary.exists()) temporary.delete(); ProjectIO.recycle(copy); runOnUiThread(() -> autosaving = false); }
+            finally { if (temporary.exists()) temporary.delete(); if(copy!=null)ProjectIO.recycle(copy); runOnUiThread(() -> autosaving = false); }
         }, "project-autosave").start();
     }
 

@@ -123,6 +123,12 @@ public final class AnimationFrame {
         return copy;
     }
 
+    /** Autosave snapshot without recycling bitmaps currently used by the canvas. */
+    public synchronized AnimationFrame snapshotDuplicate(){
+        if(reference!=null&&referenceDirty&&gifSource==null){try{File replacement=FrameDiskCache.writeRaw(reference);FrameDiskCache.delete(referenceCache);referenceCache=replacement;referenceDirty=false;}catch(Exception error){throw new IllegalStateException(error);}}
+        AnimationFrame copy=new AnimationFrame(width,height);copy.layers.get(0).recycle();copy.layers.clear();copy.referenceCache=FrameDiskCache.copy(referenceCache);copy.gifSource=gifSource==null?null:gifSource.copy();copy.referenceVisible=referenceVisible;if(preview!=null)copy.preview=preview.copy(Bitmap.Config.RGB_565,false);for(FrameLayer layer:layers)copy.layers.add(layer.snapshotCopy());copy.selectedLayer=Math.min(selectedLayer,copy.layers.size()-1);copy.durationMs=durationMs;return copy;
+    }
+
     public void replaceDrawingFrom(AnimationFrame source) {
         for (FrameLayer layer : layers) layer.recycle();
         layers.clear();
@@ -183,6 +189,8 @@ public final class AnimationFrame {
         undo.push(state);
         trimUndo(); clearStack(redo);
     }
+    public void checkpointLowMemory(){HistoryState state=HistoryState.tiles(selectedLayer);captureTiles(state,0,0,width,height);state.spill();undo.push(state);trimUndo();clearStack(redo);}
+    public void checkpointRegion(float left,float top,float right,float bottom){HistoryState state=HistoryState.tiles(selectedLayer);captureTiles(state,(int)Math.floor(left),(int)Math.floor(top),(int)Math.ceil(right),(int)Math.ceil(bottom));undo.push(state);trimUndo();clearStack(redo);}
     public void beginTileCheckpoint(float x,float y,float radius){HistoryState state=HistoryState.tiles(selectedLayer);captureTiles(state,(int)Math.floor(x-radius),(int)Math.floor(y-radius),(int)Math.ceil(x+radius),(int)Math.ceil(y+radius));undo.push(state);trimUndo();clearStack(redo);}
     public void extendTileCheckpoint(float x,float y,float radius){HistoryState state=undo.peek();if(state==null||state.structure!=null||state.layerIndex!=selectedLayer){beginTileCheckpoint(x,y,radius);return;}state.ensureLoaded();captureTiles(state,(int)Math.floor(x-radius),(int)Math.floor(y-radius),(int)Math.ceil(x+radius),(int)Math.ceil(y+radius));}
     public void extendTileCheckpointSegment(float x1,float y1,float x2,float y2,float radius){HistoryState state=undo.peek();if(state==null||state.structure!=null||state.layerIndex!=selectedLayer){beginTileCheckpoint(x1,y1,radius);state=undo.peek();}state.ensureLoaded();captureTiles(state,(int)Math.floor(Math.min(x1,x2)-radius),(int)Math.floor(Math.min(y1,y2)-radius),(int)Math.ceil(Math.max(x1,x2)+radius),(int)Math.ceil(Math.max(y1,y2)+radius));}

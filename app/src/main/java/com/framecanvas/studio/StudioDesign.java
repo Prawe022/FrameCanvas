@@ -61,10 +61,10 @@ public final class StudioDesign {
     public static final int SPACE_3 = 24;
     public static final int SPACE_4 = 32;
 
-    public static final int RADIUS_SMALL = 6;
-    public static final int RADIUS_CONTROL = 8;
-    public static final int RADIUS_PANEL = 12;
-    public static final int RADIUS_DIALOG = 14;
+    public static final int RADIUS_SMALL = 7;
+    public static final int RADIUS_CONTROL = 10;
+    public static final int RADIUS_PANEL = 14;
+    public static final int RADIUS_DIALOG = 16;
     public static final int HEIGHT_COMPACT = 32;
     public static final int HEIGHT_CONTROL = 44;
     public static final int HEIGHT_LARGE = 48;

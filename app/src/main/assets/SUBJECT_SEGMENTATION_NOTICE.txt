@@ -1,0 +1,6 @@
+Subject selection uses MediaPipe Tasks Vision and the TensorFlow Lite DeepLab V3
+model. MediaPipe is licensed under the Apache License 2.0.
+
+MediaPipe: https://github.com/google-ai-edge/mediapipe
+TensorFlow models: https://github.com/tensorflow/models
+License: https://www.apache.org/licenses/LICENSE-2.0

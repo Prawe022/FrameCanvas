@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -26,7 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class FrameCanvasView extends View {
-    public enum ToolMode { BRUSH, EYEDROPPER, FILL, SHAPE, SELECT, TEXT, GUIDE, PEN, IMAGE }
+    public enum ToolMode { BRUSH, EYEDROPPER, FILL, SHAPE, SELECT, TEXT, GUIDE, PEN, IMAGE, FILTER }
     public enum ShapeType { LINE, RECTANGLE, OVAL, TRIANGLE, ARROW }
     public enum GridMode { NONE, SMALL, LARGE, THIRDS }
     public enum SelectionType { RECTANGLE, ELLIPSE, LASSO }
@@ -40,6 +41,9 @@ public final class FrameCanvasView extends View {
     }
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private ColorMatrixColorFilter liveLayerFilter;
+    private Bitmap liveLayerBitmapPreview;
+    private AnimationFrame liveLayerPreviewFrame;
     private final Paint checkerPaint = new Paint();
     private BitmapShader checkerShader;
     private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -129,7 +133,7 @@ public final class FrameCanvasView extends View {
     private int selectionHandleIndex=-1;
     private final Path transformOriginalPath=new Path();
     private float[] selectionMesh,selectionMoveStartMesh;
-    private Bitmap selectionMeshSource,selectionMeshBase;
+    private Bitmap selectionMeshSource,selectionMeshBase;private boolean selectionMeshBaseOwned=true;
     private ShapeType shapeType = ShapeType.LINE;
     private Bitmap activeShapeBase;
     private final RectF activeShapeBounds=new RectF();
@@ -154,9 +158,14 @@ public final class FrameCanvasView extends View {
     private final List<float[]> guides = new ArrayList<>();
     private Bitmap moveOriginal;
     private Bitmap insertedImageBase;
+    private boolean transformPreviewActive;
+    private final RectF imagePreviewRect=new RectF();
+    private final float[] imagePreviewVertices=new float[8];
     // A selection is captured once. Later transforms must never sample pixels
     // underneath its new position.
     private Bitmap selectionObjectBitmap, selectionBaseBitmap;
+    private Bitmap selectionClipboardBitmap;
+    private final Path selectionClipboardPath=new Path();
     private float selectionObjectOffsetX,selectionObjectOffsetY,selectionGestureStartOffsetX,selectionGestureStartOffsetY;
     private final List<FrameLayer> allSelectionLayers=new ArrayList<>();
     private final List<Bitmap> allSelectionObjects=new ArrayList<>(),allSelectionBases=new ArrayList<>();
@@ -251,7 +260,8 @@ public final class FrameCanvasView extends View {
         invalidate();
     }
     public TransformMode transformMode(){return transformMode;}
-    public void clearSelection() { selection.setEmpty();selectionPath.reset();selectionContentPath.reset();selectionSourceClipLocal.reset();transformOriginalContentPath.reset();selectionAngle=0f;selectionObjectOffsetX=selectionObjectOffsetY=selectionGestureStartOffsetX=selectionGestureStartOffsetY=0f;transformMode=TransformMode.STANDARD;selectionMesh=null;selectionHandleIndex=-1;recycleSelectionMeshCache();recycleBitmap(selectionObjectBitmap);selectionObjectBitmap=null;recycleBitmap(selectionBaseBitmap);selectionBaseBitmap=null;clearAllSelectionCache();if(insertedImageBase!=null&&!insertedImageBase.isRecycled())insertedImageBase.recycle();insertedImageBase=null;invalidate(); }
+    public void clearSelection() { transformPreviewActive=false;selection.setEmpty();selectionPath.reset();selectionContentPath.reset();selectionSourceClipLocal.reset();transformOriginalContentPath.reset();selectionAngle=0f;selectionObjectOffsetX=selectionObjectOffsetY=selectionGestureStartOffsetX=selectionGestureStartOffsetY=0f;transformMode=TransformMode.STANDARD;selectionMesh=null;selectionHandleIndex=-1;recycleSelectionMeshCache();recycleBitmap(selectionObjectBitmap);selectionObjectBitmap=null;recycleBitmap(selectionBaseBitmap);selectionBaseBitmap=null;clearAllSelectionCache();if(insertedImageBase!=null&&!insertedImageBase.isRecycled())insertedImageBase.recycle();insertedImageBase=null;invalidate(); }
+    public boolean setSubjectSelection(SubjectSelectionEngine.Mask mask){if(mask==null||mask.width<1||mask.height<1||mask.foreground.length!=mask.width*mask.height)return false;int selected=0;Region region=new Region();for(int y=0;y<mask.height;y++){int x=0;while(x<mask.width){while(x<mask.width&&!mask.foreground[y*mask.width+x])x++;int left=x;while(x<mask.width&&mask.foreground[y*mask.width+x])x++;if(left<x){selected+=x-left;region.op(new Rect(left,y,x,y+1),Region.Op.UNION);}}}if(selected<Math.max(12,mask.foreground.length/2000))return false;Path boundary=new Path();if(!region.getBoundaryPath(boundary))return false;Matrix scale=new Matrix();scale.setScale(canvasWidth()/(float)mask.width,canvasHeight()/(float)mask.height);boundary.transform(scale);clearSelection();selectionAllLayers=false;toolMode=ToolMode.SELECT;selectionType=SelectionType.LASSO;selectionPath.set(boundary);selectionContentPath.set(boundary);selectionPath.computeBounds(selection,true);updateSelectionContentClip();postInvalidateOnAnimation();return !selection.isEmpty();}
     private void clearAllSelectionCache(){for(Bitmap b:allSelectionObjects)recycleBitmap(b);for(Bitmap b:allSelectionBases)recycleBitmap(b);allSelectionObjects.clear();allSelectionBases.clear();allSelectionLayers.clear();}
     private static void recycleBitmap(Bitmap bitmap){if(bitmap!=null&&!bitmap.isRecycled())bitmap.recycle();}
     private void replaceSelectionObject(Bitmap bitmap){if(selectionObjectBitmap!=bitmap)recycleBitmap(selectionObjectBitmap);selectionObjectBitmap=bitmap;}
@@ -268,7 +278,7 @@ public final class FrameCanvasView extends View {
         if(toolMode==ToolMode.SELECT){ensureSelectionObjectCaptured();if(selectionObjectBitmap!=null)return selectionObjectBitmap.copy(Bitmap.Config.ARGB_8888,true);}
         return current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true);
     }
-    private void recycleSelectionMeshCache(){if(selectionMeshSource!=null){selectionMeshSource.recycle();selectionMeshSource=null;}if(selectionMeshBase!=null){selectionMeshBase.recycle();selectionMeshBase=null;}}
+    private void recycleSelectionMeshCache(){if(selectionMeshSource!=null){selectionMeshSource.recycle();selectionMeshSource=null;}if(selectionMeshBase!=null&&selectionMeshBaseOwned&&!selectionMeshBase.isRecycled())selectionMeshBase.recycle();selectionMeshBase=null;selectionMeshBaseOwned=true;}
     public boolean deleteActiveText() { if(!activeText)return false;if(activeTextBase!=null){Bitmap target=current.currentLayer().editBitmap();target.eraseColor(Color.TRANSPARENT);new Canvas(target).drawBitmap(activeTextBase,0,0,null);activeTextBase.recycle();activeTextBase=null;}activeText=false;clearSelection();finishToolEdit();return true; }
     public boolean hasActiveText(){return activeText;}
     public void finishActiveText(){activeText=false;if(activeTextBase!=null){activeTextBase.recycle();activeTextBase=null;}clearSelection();}
@@ -448,6 +458,13 @@ public final class FrameCanvasView extends View {
     public void deleteLayer() { current.deleteLayer(); notifyFrameChanged(); }
     /** Clear only the editable current layer and retain a checkpoint for undo. */
     public void clearCurrentLayer() { if(current.currentLayer().locked||!current.currentLayer().visible)return;current.checkpoint();current.currentLayer().clearWithoutAllocation();current.invalidatePreview();notifyFrameChanged();invalidate(); }
+    public boolean applyFilteredLayer(Bitmap filtered){if(filtered==null||filtered.isRecycled()||current.currentLayer().locked||filtered.getWidth()!=canvasWidth()||filtered.getHeight()!=canvasHeight())return false;current.checkpointLowMemory();Bitmap target=current.currentLayer().editBitmap();target.eraseColor(Color.TRANSPARENT);new Canvas(target).drawBitmap(filtered,0,0,null);clearSelection();finishToolEdit();return true;}
+    public void clearLayerFilterPreview(){liveLayerFilter=null;if(liveLayerBitmapPreview!=null&&!liveLayerBitmapPreview.isRecycled())liveLayerBitmapPreview.recycle();liveLayerBitmapPreview=null;liveLayerPreviewFrame=null;postInvalidateOnAnimation();}
+    public void setLayerBitmapFilterPreview(Bitmap preview){Bitmap old=liveLayerBitmapPreview;liveLayerBitmapPreview=preview;liveLayerPreviewFrame=current;liveLayerFilter=null;if(old!=null&&old!=preview&&!old.isRecycled())old.recycle();postInvalidateOnAnimation();}
+    public void setLayerFilterPreview(LayerFilterEngine.Type type,float value){
+        setLayerFilterPreview(type,value,.5f);
+    }
+    public void setLayerFilterPreview(LayerFilterEngine.Type type,float value,float secondary){if(!LayerFilterEngine.supportsRealtimeMatrix(type)){clearLayerFilterPreview();return;}liveLayerFilter=new ColorMatrixColorFilter(LayerFilterEngine.previewMatrix(type,value,secondary));postInvalidateOnAnimation();}
     public void moveLayer(int direction) { current.moveLayer(direction); notifyFrameChanged(); }
     public boolean moveLayerTo(int from,int target) { boolean changed=current.moveLayerTo(from,target);if(changed)notifyFrameChanged();return changed; }
     public void selectLayer(int index) {
@@ -516,8 +533,10 @@ public final class FrameCanvasView extends View {
             staticLayerUnderlay=Bitmap.createBitmap(canvasWidth(),canvasHeight(),Bitmap.Config.ARGB_8888);staticLayerOverlay=Bitmap.createBitmap(canvasWidth(),canvasHeight(),Bitmap.Config.ARGB_8888);
             Canvas below=new Canvas(staticLayerUnderlay),above=new Canvas(staticLayerOverlay);for(int i=0;i<selected;i++)current.layers.get(i).drawTo(below,bitmapPaint,255,true);for(int i=selected+1;i<current.layers.size();i++)current.layers.get(i).drawTo(above,bitmapPaint,255,true);staticLayerFrame=current;staticLayerKey=key;
         }
-        bitmapPaint.setAlpha(255);canvas.drawBitmap(staticLayerUnderlay,0,0,bitmapPaint);current.layers.get(selected).drawTo(canvas,bitmapPaint,255,true);canvas.drawBitmap(staticLayerOverlay,0,0,bitmapPaint);return true;
+        bitmapPaint.setAlpha(255);bitmapPaint.setColorFilter(null);canvas.drawBitmap(staticLayerUnderlay,0,0,bitmapPaint);drawCurrentLayerPreview(canvas,current.layers.get(selected));bitmapPaint.setColorFilter(null);canvas.drawBitmap(staticLayerOverlay,0,0,bitmapPaint);return true;
     }
+    private void drawCurrentLayerPreview(Canvas canvas,FrameLayer layer){if(liveLayerBitmapPreview!=null&&!liveLayerBitmapPreview.isRecycled()&&liveLayerPreviewFrame==current){bitmapPaint.setColorFilter(null);bitmapPaint.setAlpha(layer.opacity);canvas.drawBitmap(liveLayerBitmapPreview,null,new Rect(0,0,canvasWidth(),canvasHeight()),bitmapPaint);bitmapPaint.setAlpha(255);}else{bitmapPaint.setColorFilter(liveLayerFilter);layer.drawTo(canvas,bitmapPaint,255,true);bitmapPaint.setColorFilter(null);}}
+    private void drawLayersWithFilterPreview(Canvas canvas){int selected=current.selectedLayer;for(int i=0;i<current.layers.size();i++){FrameLayer layer=current.layers.get(i);if(i==selected)drawCurrentLayerPreview(canvas,layer);else layer.drawTo(canvas,bitmapPaint,255,true);}bitmapPaint.setAlpha(255);bitmapPaint.setColorFilter(null);}
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
@@ -533,7 +552,7 @@ public final class FrameCanvasView extends View {
         }
         if (onionSkin) drawOnionFrames(canvas);
         bitmapPaint.setAlpha(255);
-        if(!drawCachedLayers(canvas))current.drawLayers(canvas, bitmapPaint);
+        if(transformPreviewActive&&(toolMode==ToolMode.IMAGE||toolMode==ToolMode.SELECT)&&selectionMeshSource!=null&&selectionMeshBase!=null)drawTransformPreview(canvas);else if(!drawCachedLayers(canvas))drawLayersWithFilterPreview(canvas);
         if(playbackMode)drawGrid(canvas);else drawWorkspaceOverlays(canvas);
         canvas.restore();
         if(!playbackMode&&!selection.isEmpty()){canvas.save();canvas.concat(canvasToView);drawSelectionOverlay(canvas);canvas.restore();}
@@ -556,6 +575,12 @@ public final class FrameCanvasView extends View {
             for(int i=0;i<penAnchors.size();i++){PenNode n=penAnchors.get(i);if(i==selectedPenNode&&n.smooth){cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setColor(StudioDesign.ACCENT);canvas.drawLine(n.x+n.inX,n.y+n.inY,n.x+n.outX,n.y+n.outY,cursorPaint);cursorPaint.setStyle(Paint.Style.FILL);canvas.drawCircle(n.x+n.inX,n.y+n.inY,6f/Math.max(.25f,userScale),cursorPaint);canvas.drawCircle(n.x+n.outX,n.y+n.outY,6f/Math.max(.25f,userScale),cursorPaint);}cursorPaint.setStyle(Paint.Style.FILL);cursorPaint.setColor(i==selectedPenNode?StudioDesign.WARNING:StudioDesign.TEXT_PRIMARY);canvas.drawCircle(n.x,n.y,7f/Math.max(.25f,userScale),cursorPaint);}
         }
     }
+
+    private void beginTransformPreview(){if((toolMode!=ToolMode.IMAGE&&toolMode!=ToolMode.SELECT)||selectionAllLayers||selectionMeshSource==null||selectionMeshBase==null)return;transformPreviewActive=true;setTransformPreview(selection,selectionAngle);}
+    private void setTransformPreview(RectF rect,float angle){imagePreviewRect.set(rect);selection.set(rect);float[] v=imagePreviewVertices;v[0]=rect.left;v[1]=rect.top;v[2]=rect.right;v[3]=rect.top;v[4]=rect.left;v[5]=rect.bottom;v[6]=rect.right;v[7]=rect.bottom;if(Math.abs(angle)>.001f){Matrix rotation=new Matrix();rotation.setRotate(angle,rect.centerX(),rect.centerY());rotation.mapPoints(v);}selectionPath.reset();selectionPath.moveTo(v[0],v[1]);selectionPath.lineTo(v[2],v[3]);selectionPath.lineTo(v[6],v[7]);selectionPath.lineTo(v[4],v[5]);selectionPath.close();selectionContentPath.set(selectionPath);postInvalidateOnAnimation();}
+    private void drawTransformPreview(Canvas canvas){int selected=current.selectedLayer;for(int i=0;i<current.layers.size();i++){FrameLayer layer=current.layers.get(i);if(i!=selected){layer.drawTo(canvas,bitmapPaint,255,true);continue;}bitmapPaint.setAlpha(layer.opacity);canvas.drawBitmap(selectionMeshBase,0,0,bitmapPaint);Paint filtered=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG|Paint.DITHER_FLAG);filtered.setAlpha(layer.opacity);canvas.drawBitmapMesh(selectionMeshSource,1,1,imagePreviewVertices,0,null,0,filtered);}bitmapPaint.setAlpha(255);}
+    private void commitTransformPreview(){if(!transformPreviewActive)return;RectF dirty=new RectF();transformOriginalPath.computeBounds(dirty,true);RectF targetBounds=new RectF();selectionPath.computeBounds(targetBounds,true);dirty.union(targetBounds);current.checkpointRegion(dirty.left,dirty.top,dirty.right,dirty.bottom);transformPreviewActive=false;applyScale(new RectF(imagePreviewRect));}
+    private void checkpointTransformIfImmediate(){if(selectionAllLayers||transformMode==TransformMode.DISTORT||transformMode==TransformMode.WARP)current.checkpoint();}
 
     private void drawSelectionOverlay(Canvas canvas){cursorPaint.setAntiAlias(true);cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setColor(withAlpha(StudioDesign.BG_APP,220));cursorPaint.setStrokeWidth(3f/Math.max(.25f,userScale));canvas.drawPath(selectionPath,cursorPaint);cursorPaint.setColor(StudioDesign.ACCENT);cursorPaint.setStrokeWidth(1.4f/Math.max(.25f,userScale));cursorPaint.setPathEffect(new DashPathEffect(new float[]{7f/Math.max(.25f,userScale),5f/Math.max(.25f,userScale)},0));canvas.drawPath(selectionPath,cursorPaint);cursorPaint.setPathEffect(null);drawTransformHandles(canvas);}
 
@@ -814,9 +839,9 @@ public final class FrameCanvasView extends View {
             toolStartX = toolEndX = x; toolStartY = toolEndY = y; toolGesture = true;
             if (toolMode == ToolMode.SHAPE) {current.checkpoint();activeShapeBase=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true);}
             if (toolMode == ToolMode.SELECT || toolMode == ToolMode.IMAGE) {
-                if(!selection.isEmpty()){float hit=34f/Math.max(.25f,userScale);float[] controls=selectionControlPoints();int handles=(controls.length-4)/2;if(Math.hypot(x-controls[handles*2+2],y-controls[handles*2+3])<=hit){current.checkpoint();moveOriginal=snapshotTransformObject();scaleOriginalSelection.set(selection);transformOriginalPath.set(selectionPath);transformOriginalContentPath.set(selectionContentPath);selectionRotating=true;selectionScaling=false;selectionMoving=false;toolGesture=true;selectionPointerStart=(float)Math.toDegrees(Math.atan2(y-selection.centerY(),x-selection.centerX()));selectionRotateStart=selectionAngle;invalidate();return true;}selectionHandleIndex=hitSelectionHandle(x,y,hit);if(selectionHandleIndex>=0){current.checkpoint();moveOriginal=snapshotTransformObject();scaleOriginalSelection.set(selection);transformOriginalPath.set(selectionPath);transformOriginalContentPath.set(selectionContentPath);float[] local=mapCanvasToSelectionLocal(x,y);scaleAnchorX=local[0]<selection.centerX()?selection.right:selection.left;scaleAnchorY=local[1]<selection.centerY()?selection.bottom:selection.top;if(transformMode==TransformMode.DISTORT||transformMode==TransformMode.WARP){if(!hasCompatibleSelectionMesh())prepareSelectionMesh();}else if(selectionMeshSource==null||selectionMeshBase==null)prepareRectTransformSource();selectionScaling=true;selectionMoving=false;selectionRotating=false;toolStartX=toolEndX=x;toolStartY=toolEndY=y;toolGesture=true;return true;}}
+                if(!selection.isEmpty()){float hit=34f/Math.max(.25f,userScale);float[] controls=selectionControlPoints();int handles=(controls.length-4)/2;if(Math.hypot(x-controls[handles*2+2],y-controls[handles*2+3])<=hit){checkpointTransformIfImmediate();moveOriginal=snapshotTransformObject();scaleOriginalSelection.set(selection);transformOriginalPath.set(selectionPath);transformOriginalContentPath.set(selectionContentPath);selectionRotating=true;selectionScaling=false;selectionMoving=false;toolGesture=true;selectionPointerStart=(float)Math.toDegrees(Math.atan2(y-selection.centerY(),x-selection.centerX()));selectionRotateStart=selectionAngle;if(!selectionAllLayers){if(selectionMeshSource==null||selectionMeshBase==null)prepareRectTransformSource();beginTransformPreview();}invalidate();return true;}selectionHandleIndex=hitSelectionHandle(x,y,hit);if(selectionHandleIndex>=0){checkpointTransformIfImmediate();moveOriginal=snapshotTransformObject();scaleOriginalSelection.set(selection);transformOriginalPath.set(selectionPath);transformOriginalContentPath.set(selectionContentPath);float[] local=mapCanvasToSelectionLocal(x,y);scaleAnchorX=local[0]<selection.centerX()?selection.right:selection.left;scaleAnchorY=local[1]<selection.centerY()?selection.bottom:selection.top;if(transformMode==TransformMode.DISTORT||transformMode==TransformMode.WARP){if(!hasCompatibleSelectionMesh())prepareSelectionMesh();}else if(selectionMeshSource==null||selectionMeshBase==null)prepareRectTransformSource();selectionScaling=true;selectionMoving=false;selectionRotating=false;toolStartX=toolEndX=x;toolStartY=toolEndY=y;toolGesture=true;if(!selectionAllLayers&&transformMode!=TransformMode.DISTORT&&transformMode!=TransformMode.WARP)beginTransformPreview();return true;}}
                 float[] localPoint={x,y};Matrix inv=new Matrix(),rot=new Matrix();rot.setRotate(selectionAngle,selection.centerX(),selection.centerY());rot.invert(inv);inv.mapPoints(localPoint);if (!selection.isEmpty() && selection.contains(localPoint[0],localPoint[1])) {
-                    current.checkpoint(); moveOriginal = snapshotTransformObject();scaleOriginalSelection.set(selection);transformOriginalPath.set(selectionPath);transformOriginalContentPath.set(selectionContentPath);selectionGestureStartOffsetX=selectionObjectOffsetX;selectionGestureStartOffsetY=selectionObjectOffsetY;if(!selectionAllLayers&&(selectionMeshSource==null||selectionMeshBase==null))prepareRectTransformSource();selectionMoveStartMesh=selectionMesh==null?null:selectionMesh.clone(); selectionMoving = true;
+                    checkpointTransformIfImmediate(); moveOriginal = snapshotTransformObject();scaleOriginalSelection.set(selection);transformOriginalPath.set(selectionPath);transformOriginalContentPath.set(selectionContentPath);selectionGestureStartOffsetX=selectionObjectOffsetX;selectionGestureStartOffsetY=selectionObjectOffsetY;if(!selectionAllLayers&&(selectionMeshSource==null||selectionMeshBase==null))prepareRectTransformSource();selectionMoveStartMesh=selectionMesh==null?null:selectionMesh.clone(); selectionMoving = true;if(!selectionAllLayers)beginTransformPreview();
                 } else if (toolMode == ToolMode.SELECT) {
                     clearSelection(); selectionPath.moveTo(x, y); selection.set(x, y, x, y); selectionMoving = false;
                 } else {
@@ -827,6 +852,11 @@ public final class FrameCanvasView extends View {
         }
         if (action == MotionEvent.ACTION_MOVE && toolGesture) {
             toolEndX = x; toolEndY = y;
+            if((toolMode==ToolMode.IMAGE||toolMode==ToolMode.SELECT)&&transformPreviewActive){
+                if(selectionRotating){float now=(float)Math.toDegrees(Math.atan2(y-scaleOriginalSelection.centerY(),x-scaleOriginalSelection.centerX()));selectionAngle=selectionRotateStart+now-selectionPointerStart;setTransformPreview(scaleOriginalSelection,selectionAngle);return true;}
+                if(selectionScaling){float[] local=mapCanvasToSelectionLocal(x,y);RectF target=transformMode==TransformMode.STANDARD?standardSelectionTarget(selectionHandleIndex,local[0],local[1]):freeSelectionTarget(selectionHandleIndex,local[0],local[1]);if(target.width()>=5&&target.height()>=5)setTransformPreview(target,selectionAngle);return true;}
+                if(selectionMoving){RectF target=new RectF(scaleOriginalSelection);target.offset(toolEndX-toolStartX,toolEndY-toolStartY);setTransformPreview(target,selectionAngle);return true;}
+            }
             // MotionEvent can arrive at 120–240 Hz. Full-canvas bitmap transforms faster than
             // the display refresh only waste work and cause a growing input backlog.
             if((toolMode==ToolMode.IMAGE||toolMode==ToolMode.SELECT)&&(selectionMoving||selectionScaling||selectionRotating)){
@@ -845,6 +875,7 @@ public final class FrameCanvasView extends View {
         }
         if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && toolGesture) {
             toolEndX = x; toolEndY = y;
+            if((toolMode==ToolMode.IMAGE||toolMode==ToolMode.SELECT)&&transformPreviewActive){commitTransformPreview();finishToolEdit();toolGesture=false;selectionMoving=false;selectionScaling=false;selectionRotating=false;selectionHandleIndex=-1;selectionMoveStartMesh=null;if(moveOriginal!=null){moveOriginal.recycle();moveOriginal=null;}invalidate();return true;}
             if(toolMode==ToolMode.TEXT&&(selectionMoving||selectionScaling||selectionRotating)){
                 if(selectionMoving)moveActiveTextPreview(toolEndX-toolStartX,toolEndY-toolStartY);
                 else if(selectionScaling){RectF target=proportionalTarget(x,y);if(target.width()>=8&&target.height()>=8){float ratio=target.width()/Math.max(1f,scaleOriginalSelection.width());activeTextSize=activeTextScaleStartSize*ratio;activeTextX=target.left;activeTextY=target.top+activeTextSize;renderActiveText();}}finishToolEdit();
@@ -870,9 +901,41 @@ public final class FrameCanvasView extends View {
         }
     }
 
-    private void updateSelectionContentClip(){selectionContentPath.set(selectionPath);Path canvasBounds=new Path();canvasBounds.addRect(0,0,canvasWidth(),canvasHeight(),Path.Direction.CW);if(!selectionContentPath.op(canvasBounds,Path.Op.INTERSECT))selectionContentPath.reset();}
+    private void updateSelectionContentClip(){
+        // Path.op() can return false for the very complex, multi-contour path produced by
+        // subject segmentation.  Returning false does not mean the original selection is
+        // empty, so never erase it here: that left a visible subject outline while copy
+        // silently clipped against an empty path and produced a transparent clipboard.
+        Path original=new Path(selectionPath);
+        selectionContentPath.set(original);
+        Path canvasBounds=new Path();
+        canvasBounds.addRect(0,0,canvasWidth(),canvasHeight(),Path.Direction.CW);
+        Path clipped=new Path(original);
+        if(clipped.op(canvasBounds,Path.Op.INTERSECT)&&!clipped.isEmpty())selectionContentPath.set(clipped);
+        else selectionContentPath.set(original);
+    }
 
-    public boolean copySelection(){if(selection.isEmpty())return false;current.checkpoint();Bitmap source=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true);Canvas c=new Canvas(current.currentLayer().editBitmap());c.save();c.translate(24,24);c.clipPath(selectionContentPath);c.drawBitmap(source,0,0,null);c.restore();source.recycle();selection.offset(24,24);Matrix m=new Matrix();m.setTranslate(24,24);selectionPath.transform(m);selectionContentPath.transform(m);finishToolEdit();return true;}
+    /** Copies only selected pixels to an app clipboard; it never edits the source layer. */
+    public boolean copySelection(){
+        if(selection.isEmpty())return false;
+        // Older/complex selections may reach this point with no cached content path.
+        // Rebuild it from the visible path so a successful copy can never be transparent
+        // merely because the clipping operation failed.
+        if(selectionContentPath.isEmpty())updateSelectionContentClip();
+        if(selectionContentPath.isEmpty())return false;
+        recycleBitmap(selectionClipboardBitmap);
+        selectionClipboardBitmap=Bitmap.createBitmap(canvasWidth(),canvasHeight(),Bitmap.Config.ARGB_8888);
+        Canvas out=new Canvas(selectionClipboardBitmap);out.save();out.clipPath(selectionContentPath);out.drawBitmap(current.currentLayer().bitmap(),0,0,null);out.restore();
+        selectionClipboardPath.set(selectionContentPath);
+        return true;
+    }
+    /** Pastes the saved selection into whichever frame/layer is currently active. */
+    public boolean pasteSelection(){
+        if(selectionClipboardBitmap==null||selectionClipboardBitmap.isRecycled()||current.currentLayer().locked)return false;
+        current.checkpoint();new Canvas(current.currentLayer().editBitmap()).drawBitmap(selectionClipboardBitmap,0,0,null);
+        clearSelection();toolMode=ToolMode.SELECT;selectionType=SelectionType.LASSO;selectionPath.set(selectionClipboardPath);selectionContentPath.set(selectionClipboardPath);selectionPath.computeBounds(selection,true);updateSelectionContentClip();finishToolEdit();postInvalidateOnAnimation();return true;
+    }
+    public boolean hasSelectionClipboard(){return selectionClipboardBitmap!=null&&!selectionClipboardBitmap.isRecycled();}
     public boolean deleteSelectionPixels(){if(selection.isEmpty())return false;current.checkpoint();Bitmap target=current.currentLayer().editBitmap();if(toolMode==ToolMode.IMAGE&&insertedImageBase!=null){target.eraseColor(Color.TRANSPARENT);new Canvas(target).drawBitmap(insertedImageBase,0,0,null);}else if(toolMode==ToolMode.SELECT&&selectionBaseBitmap!=null){target.eraseColor(Color.TRANSPARENT);new Canvas(target).drawBitmap(selectionBaseBitmap,0,0,null);}else{Canvas c=new Canvas(target);c.save();c.clipPath(selectionContentPath);c.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);c.restore();}clearSelection();finishToolEdit();return true;}
     public boolean nudgeSelection(float dx,float dy){
         if(selection.isEmpty()||(toolMode!=ToolMode.SELECT&&toolMode!=ToolMode.IMAGE))return false;
@@ -1011,7 +1074,7 @@ public final class FrameCanvasView extends View {
         float[] localCorners={0,0,width,0,width,height,0,height};
         Matrix sceneToLocal=new Matrix();sceneToLocal.setPolyToPoly(sourceCorners,0,localCorners,0,4);
         Canvas sourceCanvas=new Canvas(selectionMeshSource);Paint filtered=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG|Paint.DITHER_FLAG);selectionSourceClipLocal.set(selectionContentPath);selectionSourceClipLocal.transform(sceneToLocal);sourceCanvas.save();sourceCanvas.clipPath(selectionSourceClipLocal);sourceCanvas.drawBitmap(moveOriginal,sceneToLocal,filtered);sourceCanvas.restore();
-        if(toolMode==ToolMode.IMAGE&&insertedImageBase!=null)selectionMeshBase=insertedImageBase.copy(Bitmap.Config.ARGB_8888,true);else if(toolMode==ToolMode.SELECT&&selectionBaseBitmap!=null)selectionMeshBase=selectionBaseBitmap.copy(Bitmap.Config.ARGB_8888,true);else{selectionMeshBase=moveOriginal.copy(Bitmap.Config.ARGB_8888,true);Canvas base=new Canvas(selectionMeshBase);base.save();base.clipPath(selectionContentPath);base.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);base.restore();}
+        if(toolMode==ToolMode.IMAGE&&insertedImageBase!=null){selectionMeshBase=insertedImageBase;selectionMeshBaseOwned=false;}else if(toolMode==ToolMode.SELECT&&selectionBaseBitmap!=null){selectionMeshBase=selectionBaseBitmap.copy(Bitmap.Config.ARGB_8888,true);selectionMeshBaseOwned=true;}else{selectionMeshBase=moveOriginal.copy(Bitmap.Config.ARGB_8888,true);selectionMeshBaseOwned=true;Canvas base=new Canvas(selectionMeshBase);base.save();base.clipPath(selectionContentPath);base.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);base.restore();}
         return true;
     }
     private void prepareRectTransformSource(){selectionMesh=null;prepareSelectionTransformSource();}
@@ -1082,12 +1145,13 @@ public final class FrameCanvasView extends View {
 
     public void insertImage(Bitmap source) {
         clearSelection();
-        current.checkpoint();insertedImageBase=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true); float scale = Math.min(1f, Math.min((float) canvasWidth() / source.getWidth(), (float) canvasHeight() / source.getHeight()));
+        current.checkpointLowMemory();insertedImageBase=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true); float scale = Math.min(1f, Math.min((float) canvasWidth() / source.getWidth(), (float) canvasHeight() / source.getHeight()));
         int width = Math.max(1, Math.round(source.getWidth() * scale)), height = Math.max(1, Math.round(source.getHeight() * scale));
         RectF destination = new RectF((canvasWidth() - width) / 2f, (canvasHeight() - height) / 2f, (canvasWidth() + width) / 2f, (canvasHeight() + height) / 2f);
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
         new Canvas(current.currentLayer().editBitmap()).drawBitmap(source, null, destination, paint); finishToolEdit();
-        selection.set(destination); selectionPath.reset(); selectionPath.addRect(selection, Path.Direction.CW);selectionContentPath.set(selectionPath); toolMode = ToolMode.IMAGE;moveOriginal=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true);prepareRectTransformSource();recycleBitmap(moveOriginal);moveOriginal=null;
+        selection.set(destination); selectionPath.reset(); selectionPath.addRect(selection, Path.Direction.CW);selectionContentPath.set(selectionPath); toolMode = ToolMode.IMAGE;
+        selectionMeshSource=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);new Canvas(selectionMeshSource).drawBitmap(source,null,new Rect(0,0,width,height),paint);selectionMeshBase=insertedImageBase;selectionMeshBaseOwned=false;
     }
 
     private boolean handlePenTouch(int action,float x,float y,boolean inside){

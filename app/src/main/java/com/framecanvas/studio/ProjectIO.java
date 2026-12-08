@@ -24,6 +24,11 @@ import java.util.zip.ZipOutputStream;
 import java.util.zip.Deflater;
 
 public final class ProjectIO {
+    private static volatile String defaultMode = "animation";
+
+    public static void setDefaultMode(String mode) {
+        defaultMode = "painting".equals(mode) ? "painting" : "animation";
+    }
     private static final int MAX_FRAMES = 10000;
     private static final int MAX_LAYERS = 32;
     private static final int MAX_ENTRY_BYTES = 512 * 1024 * 1024;
@@ -38,18 +43,24 @@ public final class ProjectIO {
         public final int fps;
         public final int loopStart;
         public final int loopEnd;
+        public final String mode;
 
         Project(List<AnimationFrame> frames, int fps, int loopStart, int loopEnd) {
+            this(frames, fps, loopStart, loopEnd, "animation");
+        }
+
+        Project(List<AnimationFrame> frames, int fps, int loopStart, int loopEnd, String mode) {
             this.frames = frames;
             this.fps = fps;
             this.loopStart = loopStart;
             this.loopEnd = loopEnd;
+            this.mode = "painting".equals(mode) ? "painting" : "animation";
         }
     }
 
     public static List<AnimationFrame> snapshot(List<AnimationFrame> source) {
         List<AnimationFrame> copy = new ArrayList<>(source.size());
-        for (AnimationFrame frame : source) copy.add(frame.duplicate());
+        for (AnimationFrame frame : source) copy.add(frame.snapshotDuplicate());
         return copy;
     }
 
@@ -60,10 +71,16 @@ public final class ProjectIO {
 
     public static void save(OutputStream output, List<AnimationFrame> frames,
                             int fps, int loopStart, int loopEnd, ProgressListener progress) throws Exception {
+        save(output, frames, fps, loopStart, loopEnd, defaultMode, progress);
+    }
+
+    public static void save(OutputStream output, List<AnimationFrame> frames,
+                            int fps, int loopStart, int loopEnd, String mode, ProgressListener progress) throws Exception {
         if (frames.isEmpty()) throw new IllegalArgumentException("工程没有动画帧");
         JSONObject manifest = new JSONObject();
         manifest.put("format", "FrameCanvasProject");
         manifest.put("version", 2);
+        manifest.put("mode", "painting".equals(mode) ? "painting" : "animation");
         manifest.put("width", frames.get(0).width());
         manifest.put("height", frames.get(0).height());
         manifest.put("fps", fps);
@@ -226,7 +243,7 @@ public final class ProjectIO {
         int fps = Math.max(1, Math.min(60, manifest.optInt("fps", 12)));
         int loopStart = Math.max(0, Math.min(manifest.optInt("loopStart", 0), frames.size() - 1));
         int loopEnd = Math.max(loopStart, Math.min(manifest.optInt("loopEnd", frames.size() - 1), frames.size() - 1));
-        return new Project(frames, fps, loopStart, loopEnd);
+        return new Project(frames, fps, loopStart, loopEnd, manifest.optString("mode", "animation"));
     }
 
     public static void recycle(List<AnimationFrame> frames) {

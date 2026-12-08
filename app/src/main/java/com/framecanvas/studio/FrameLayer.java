@@ -87,6 +87,12 @@ public final class FrameLayer {
         return copy;
     }
 
+    /** Save-safe copy that never evicts the live layer bitmap. */
+    public synchronized FrameLayer snapshotCopy(){
+        if(bitmap!=null&&dirty){try{File replacement=FrameDiskCache.writeRaw(bitmap);FrameDiskCache.delete(cacheFile);cacheFile=replacement;dirty=false;}catch(Exception error){throw new IllegalStateException(error);}}
+        FrameLayer copy=new FrameLayer(name,width,height);copy.visible=visible;copy.locked=locked;copy.opacity=opacity;copy.trackId=trackId;copy.cacheFile=FrameDiskCache.copy(cacheFile);return copy;
+    }
+
     public synchronized void cacheAndRelease() {
         if (bitmap == null) return;
         if (dirty) {

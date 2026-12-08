@@ -9,6 +9,7 @@ local.properties
 *.aab
 *.jks
 *.keystore
+*.onnx
 key.properties
 keystore.properties
 signing.properties
