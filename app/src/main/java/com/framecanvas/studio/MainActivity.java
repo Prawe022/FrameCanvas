@@ -1356,7 +1356,7 @@ public final class MainActivity extends Activity {
         Runnable refresh=()->{try{int w=Integer.parseInt(width.getText().toString()),h=Integer.parseInt(height.getText().toString()),f=Math.max(1,Integer.parseInt(rate.getText().toString()));int count=Math.max(1,(int)Math.ceil(info.durationMs*f/1000d));result.setText("导入后："+w+" × "+h+" · "+f+" FPS · "+count+" 帧"+(w!=info.sourceWidth||h!=info.sourceHeight||f!=info.sourceFps?"（压缩/转换）":"（保持原始）"));}catch(Exception ignored){result.setText("请输入有效参数");}};
         android.text.TextWatcher watcher=new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){refresh.run();}public void afterTextChanged(android.text.Editable e){}};width.addTextChangedListener(watcher);height.addTextChangedListener(watcher);rate.addTextChangedListener(watcher);
         preset.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{int[][] sizes={{info.sourceWidth,info.sourceHeight},{1920,1080},{1280,720},{960,540},{720,720}};if(p<sizes.length){width.setText(String.valueOf(sizes[p][0]));height.setText(String.valueOf(sizes[p][1]));}refresh.run();}));refresh.run();
-        new AlertDialog.Builder(this).setTitle(timelineTrackImportPending?"插入素材到当前轨道":"导入素材设置").setView(panel).setNegativeButton("取消",(d,w)->cancelMediaImport()).setPositiveButton("开始导入",(d,w)->{try{info.width=Integer.parseInt(width.getText().toString());info.height=Integer.parseInt(height.getText().toString());info.fps=Integer.parseInt(rate.getText().toString());if(info.width<64||info.height<64||info.width>4096||info.height>4096||info.fps<1||info.fps>60)throw new Exception();if(gif)importGif(uri,info);else importVideo(uri,info);}catch(Exception e){cancelMediaImport();toast("请输入有效分辨率和 1–60 FPS");}}).show();
+        new AlertDialog.Builder(this).setTitle(timelineTrackImportPending?"插入素材到当前轨道":"导入素材设置").setView(panel).setNegativeButton("取消",(d,w)->cancelMediaImport()).setPositiveButton("开始导入",(d,w)->{try{info.width=Integer.parseInt(width.getText().toString());info.height=Integer.parseInt(height.getText().toString());info.fps=Integer.parseInt(rate.getText().toString());long targetFrames=(long)Math.ceil(info.durationMs*info.fps/1000d);if(info.width<64||info.height<64||info.width>4096||info.height>4096||info.fps<1||info.fps>60)throw new Exception();if(targetFrames>10000){toast("当前设置将生成 "+targetFrames+" 帧，请降低帧率到 10000 帧以内");return;}if(gif)importGif(uri,info);else importVideo(uri,info);}catch(Exception e){cancelMediaImport();toast("请输入有效分辨率和 1–60 FPS");}}).show();
     }
 
     private void cancelMediaImport(){timelineTrackImportPending=false;if(newProjectImportResetPending){newProjectImportResetPending=false;pendingManagedImportName=null;showProjectBrowser();}}
@@ -1412,14 +1412,12 @@ public final class MainActivity extends Activity {
                 int count = Math.max(1,(int)Math.ceil(durationMs*options.fps/1000d));
                 for (int i = 0; i < count; i++) {
                     long timeUs = Math.min(durationMs * 1000L - 1, (long) i * durationMs * 1000L / count);
-                    Bitmap source = i == 0 ? first : retriever.getFrameAtTime(Math.max(0, timeUs), MediaMetadataRetriever.OPTION_CLOSEST);
+                    Bitmap source;try{source=i==0?first:retriever.getFrameAtTime(Math.max(0,timeUs),MediaMetadataRetriever.OPTION_CLOSEST);}catch(RuntimeException decodeError){continue;}
                     if (source == null) continue;
                     Bitmap scaled = Bitmap.createScaledBitmap(source, width, height, true);
-                    Bitmap reference = scaled.copy(Bitmap.Config.ARGB_8888, true);
-                    if (scaled != source) scaled.recycle();
-                    source.recycle();
+                    Bitmap reference=scaled;if(scaled!=source)source.recycle();
                     AnimationFrame frame = new AnimationFrame(width, height);
-                    frame.durationMs = Math.max(10,Math.round(1000f/options.fps)); frame.setReference(reference); frame.cacheAndRelease(); imported.add(frame);
+                    frame.durationMs = Math.max(10,Math.round(1000f/options.fps)); frame.setReference(reference,false); frame.cacheAndRelease(); imported.add(frame);
                     if (i % Math.max(1, count / 50) == 0) updateImportProgress("正在导入全部视频帧", 5 + i * 90 / count);
                 }
                 if (imported.isEmpty()) throw new IllegalArgumentException("视频中没有可读取的画面");
