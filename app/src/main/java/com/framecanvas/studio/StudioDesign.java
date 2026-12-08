@@ -3,6 +3,7 @@ package com.framecanvas.studio;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -10,13 +11,18 @@ import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.TouchDelegate;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.ToggleButton;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /** Shared 2026 studio design tokens and reusable component styling. */
 public final class StudioDesign {
@@ -60,8 +66,8 @@ public final class StudioDesign {
     public static final int RADIUS_PANEL = 12;
     public static final int RADIUS_DIALOG = 14;
     public static final int HEIGHT_COMPACT = 32;
-    public static final int HEIGHT_CONTROL = 40;
-    public static final int HEIGHT_LARGE = 44;
+    public static final int HEIGHT_CONTROL = 44;
+    public static final int HEIGHT_LARGE = 48;
     public static final int TOP_BAR_HEIGHT = 60;
     public static final int ANIMATION_FAST = 160;
     public static final int ANIMATION_NORMAL = 220;
@@ -116,13 +122,14 @@ public final class StudioDesign {
         for(Drawable drawable:button.getCompoundDrawables())if(drawable instanceof StudioIconDrawable)((StudioIconDrawable)drawable).setColors(colors);
         installPressFeedback(button);
     }
+    public static void styleButton(android.content.Context ignored,Button button,ButtonKind kind){styleButton(button,kind,false);}
 
     private static Drawable buttonBackground(Context context,ButtonKind kind) {
         int normal,hover,pressed,selected,selectedBorder;
         switch(kind){
             case PRIMARY: normal=ACCENT;hover=ACCENT_HOVER;pressed=ACCENT_PRESSED;selected=ACCENT;selectedBorder=ACCENT;break;
             case DANGER: normal=Color.TRANSPARENT;hover=DANGER_SOFT;pressed=Color.rgb(76,43,50);selected=DANGER_SOFT;selectedBorder=DANGER;break;
-            case TERTIARY: normal=Color.TRANSPARENT;hover=SURFACE_2;pressed=SURFACE_3;selected=ACCENT_SOFT;selectedBorder=Color.argb(175,Color.red(ACCENT),Color.green(ACCENT),Color.blue(ACCENT));break;
+            case TERTIARY: normal=SURFACE_1;hover=SURFACE_2;pressed=SURFACE_3;selected=ACCENT_SOFT;selectedBorder=Color.argb(175,Color.red(ACCENT),Color.green(ACCENT),Color.blue(ACCENT));break;
             default: normal=SURFACE_3;hover=SURFACE_4;pressed=Color.rgb(55,61,75);selected=ACCENT_SOFT;selectedBorder=Color.argb(175,Color.red(ACCENT),Color.green(ACCENT),Color.blue(ACCENT));
         }
         StateListDrawable list=new StateListDrawable();
@@ -131,12 +138,12 @@ public final class StudioDesign {
         list.addState(new int[]{android.R.attr.state_selected},shape(context,selected,RADIUS_CONTROL,selectedBorder,1));
         list.addState(new int[]{android.R.attr.state_focused},shape(context,hover,RADIUS_CONTROL,BORDER_STRONG,1));
         list.addState(new int[]{android.R.attr.state_hovered},shape(context,hover,RADIUS_CONTROL,kind==ButtonKind.TERTIARY?Color.TRANSPARENT:BORDER_STRONG,kind==ButtonKind.TERTIARY?0:1));
-        list.addState(new int[]{},shape(context,normal,RADIUS_CONTROL,kind==ButtonKind.SECONDARY?BORDER:Color.TRANSPARENT,kind==ButtonKind.SECONDARY?1:0));
+        list.addState(new int[]{},shape(context,normal,RADIUS_CONTROL,kind==ButtonKind.PRIMARY?ACCENT_PRESSED:BORDER,1));
         return ripple(context,list,RADIUS_CONTROL,kind==ButtonKind.PRIMARY?Color.argb(42,255,255,255):Color.argb(30,205,212,255));
     }
 
     public static ColorStateList buttonTextColors(ButtonKind kind) {
-        int normal=kind==ButtonKind.PRIMARY?Color.WHITE:kind==ButtonKind.DANGER?DANGER:TEXT_SECONDARY;
+        int normal=kind==ButtonKind.PRIMARY?Color.WHITE:kind==ButtonKind.DANGER?DANGER:TEXT_PRIMARY;
         int selected=kind==ButtonKind.PRIMARY?Color.WHITE:kind==ButtonKind.DANGER?DANGER:Color.rgb(205,212,255);
         return new ColorStateList(
                 new int[][]{{-android.R.attr.state_enabled},{android.R.attr.state_pressed},{android.R.attr.state_selected},{android.R.attr.state_focused},{}},
@@ -218,6 +225,29 @@ public final class StudioDesign {
             else if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)v.animate().scaleX(1f).scaleY(1f).alpha(1f).setInterpolator(EASE_OUT).setDuration(ANIMATION_NORMAL).start();
             return false;
         });
+        expandTouchTarget(view,TOUCH_TARGET);
+    }
+
+    private static final WeakHashMap<ViewGroup,TouchDelegateGroup> TOUCH_GROUPS=new WeakHashMap<>();
+    /** Keeps compact visuals while guaranteeing a tablet-friendly hit target. */
+    public static void expandTouchTarget(View view,int minimumDp){
+        view.post(()->{
+            if(!(view.getParent() instanceof ViewGroup)||view.getWidth()<=0||view.getHeight()<=0)return;
+            ViewGroup parent=(ViewGroup)view.getParent();int minimum=dp(view.getContext(),minimumDp);
+            Rect bounds=new Rect();view.getHitRect(bounds);
+            int growX=Math.max(0,(minimum-bounds.width()+1)/2),growY=Math.max(0,(minimum-bounds.height()+1)/2);
+            bounds.inset(-growX,-growY);
+            TouchDelegateGroup group=TOUCH_GROUPS.get(parent);
+            if(group==null){group=new TouchDelegateGroup(parent);TOUCH_GROUPS.put(parent,group);parent.setTouchDelegate(group);}
+            group.put(view,new TouchDelegate(bounds,view));
+        });
+    }
+
+    private static final class TouchDelegateGroup extends TouchDelegate{
+        private final Map<View,TouchDelegate> delegates=new LinkedHashMap<>();
+        TouchDelegateGroup(View source){super(new Rect(),source);}
+        void put(View child,TouchDelegate delegate){delegates.put(child,delegate);}
+        @Override public boolean onTouchEvent(MotionEvent event){for(TouchDelegate delegate:delegates.values())if(delegate.onTouchEvent(event))return true;return false;}
     }
 
     private static Drawable ripple(Context context,Drawable content,int radiusDp,int color) {

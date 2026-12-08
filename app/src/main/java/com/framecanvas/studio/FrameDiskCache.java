@@ -22,6 +22,7 @@ import java.util.zip.InflaterInputStream;
 /** Session-scoped lossless disk cache used so animation frames do not stay decoded in RAM. */
 public final class FrameDiskCache {
     private static final int FAST_MAGIC = 0x46434631;
+    private static final int RAW_MAGIC = 0x46435231;
     private static final AtomicLong NEXT = new AtomicLong();
     private static File directory;
 
@@ -71,9 +72,23 @@ public final class FrameDiskCache {
         return file;
     }
 
+    /** Uncompressed lossless working cache. Uses a direct buffer so full-frame pixels do not
+     * create another Java-heap byte array. This is intentionally optimized for import/save speed. */
+    public static File writeRaw(Bitmap bitmap) throws IOException {
+        File file=newFile(".fcr");Bitmap prepared=bitmap.getConfig()==Bitmap.Config.ARGB_8888?bitmap:bitmap.copy(Bitmap.Config.ARGB_8888,false);
+        if(prepared==null){file.delete();throw new IOException("像素格式无法转换");}
+        int bytes=prepared.getRowBytes()*prepared.getHeight();ByteBuffer pixels=ByteBuffer.allocateDirect(bytes);prepared.copyPixelsToBuffer(pixels);pixels.flip();
+        try(FileOutputStream stream=new FileOutputStream(file);java.nio.channels.FileChannel channel=stream.getChannel()){
+            ByteBuffer header=ByteBuffer.allocate(16);header.putInt(RAW_MAGIC).putInt(prepared.getWidth()).putInt(prepared.getHeight()).putInt(bytes).flip();
+            while(header.hasRemaining())channel.write(header);while(pixels.hasRemaining())channel.write(pixels);
+        }catch(Exception error){file.delete();if(error instanceof IOException)throw(IOException)error;throw new IOException(error);}
+        finally{if(prepared!=bitmap&&!prepared.isRecycled())prepared.recycle();}
+        return file;
+    }
+
     public static Bitmap read(File file, int width, int height) {
         if (file == null || !file.isFile()) return null;
-        Bitmap decoded = file.getName().endsWith(".fcf") ? readFast(file) : BitmapFactory.decodeFile(file.getAbsolutePath());
+        Bitmap decoded = file.getName().endsWith(".fcr") ? readRaw(file) : file.getName().endsWith(".fcf") ? readFast(file) : BitmapFactory.decodeFile(file.getAbsolutePath());
         if (decoded == null) throw new IllegalStateException("帧缓存已损坏");
         Bitmap result = decoded;
         if (decoded.getWidth() != width || decoded.getHeight() != height || !decoded.isMutable()
@@ -105,9 +120,19 @@ public final class FrameDiskCache {
         } catch (Exception e) { throw new IllegalStateException("快速帧缓存已损坏", e); }
     }
 
+    private static Bitmap readRaw(File file){
+        try(FileInputStream stream=new FileInputStream(file);java.nio.channels.FileChannel channel=stream.getChannel()){
+            ByteBuffer header=ByteBuffer.allocate(16);while(header.hasRemaining()&&channel.read(header)>0){}header.flip();
+            if(header.remaining()<16||header.getInt()!=RAW_MAGIC)throw new IOException("快速像素缓存标记错误");int width=header.getInt(),height=header.getInt(),bytes=header.getInt();
+            long expected=(long)width*height*4L;if(width<1||height<1||expected>64L*1024L*1024L||bytes!=expected)throw new IOException("快速像素缓存尺寸错误");
+            ByteBuffer pixels=ByteBuffer.allocateDirect(bytes);while(pixels.hasRemaining()&&channel.read(pixels)>0){}if(pixels.hasRemaining())throw new IOException("快速像素缓存不完整");pixels.flip();
+            Bitmap bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);bitmap.copyPixelsFromBuffer(pixels);return bitmap;
+        }catch(Exception error){throw new IllegalStateException("快速像素缓存已损坏",error);}
+    }
+
     public static File copy(File source) {
         if (source == null || !source.isFile()) return null;
-        File target = newFile(source.getName().endsWith(".fcf") ? ".fcf" : ".png");
+        File target = newFile(source.getName().endsWith(".fcr") ? ".fcr" : source.getName().endsWith(".fcf") ? ".fcf" : ".png");
         try (FileInputStream input = new FileInputStream(source); FileOutputStream output = new FileOutputStream(target)) {
             byte[] buffer = new byte[64 * 1024];
             int count;
@@ -153,4 +178,6 @@ public final class FrameDiskCache {
         if (directory == null) throw new IllegalStateException("帧缓存尚未初始化");
         return new File(directory, "frame_" + NEXT.incrementAndGet() + extension);
     }
+
+    static synchronized File newUndoFile() { return newFile(".undo"); }
 }

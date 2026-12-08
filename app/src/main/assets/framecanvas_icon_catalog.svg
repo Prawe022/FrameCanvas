@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640">
+ <rect width="960" height="640" fill="#151820"/><style>.i{fill:none;stroke:#F3F5F8;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.t{fill:#B1B7C3;font:12px sans-serif;text-anchor:middle}.c{fill:#1A1E27;stroke:#292F3C}</style>
+ <defs>
+  <symbol id="file"><path class="i" d="M7 3h8l5 5v13H7zM15 3v5h5"/></symbol><symbol id="save"><path class="i" d="M5 4h14v16H5zM8 4v6h8V4M8 15h8"/></symbol>
+  <symbol id="copy"><rect class="i" x="8" y="8" width="11" height="12" rx="2"/><rect class="i" x="5" y="4" width="11" height="12" rx="2"/></symbol><symbol id="play"><path class="i" d="M8 5l11 7-11 7z"/></symbol>
+  <symbol id="undo"><path class="i" d="M9 7H4v-5M4 7c3-4 10-5 14-1 4 4 2 11-3 13"/></symbol><symbol id="redo"><path class="i" d="M15 7h5v-5m0 5c-3-4-10-5-14-1-4 4-2 11 3 13"/></symbol>
+  <symbol id="arrow"><path class="i" d="M5 12h14m-5-5l5 5-5 5"/></symbol><symbol id="plus"><path class="i" d="M12 5v14M5 12h14"/></symbol><symbol id="minus"><path class="i" d="M5 12h14"/></symbol>
+  <symbol id="brush"><path class="i" d="M6 20c4 0 5-2 5-5l7-8-3-3-8 8c-3 0-4 4-1 8z"/></symbol><symbol id="eraser"><path class="i" d="M5 15l8-10 7 7-7 8H9zM9 11l7 7"/></symbol>
+  <symbol id="picker"><path class="i" d="M5 18L16 7l3 3L8 21H5zM16 6a2 2 0 104 0 2 2 0 00-4 0"/></symbol><symbol id="select"><rect class="i" x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="3 2"/></symbol>
+  <symbol id="shape"><rect class="i" x="4" y="5" width="9" height="9"/><circle class="i" cx="17" cy="17" r="4"/></symbol><symbol id="text"><path class="i" d="M5 5h14M12 5v14M8 19h8"/></symbol>
+  <symbol id="image"><rect class="i" x="4" y="5" width="16" height="14" rx="2"/><path class="i" d="M5 17l5-5 3 3 3-4 4 5"/><circle class="i" cx="16.5" cy="9" r="1.5"/></symbol>
+  <symbol id="layers"><path class="i" d="M4 8l8-4 8 4-8 4zM4 12l8 4 8-4M4 16l8 4 8-4"/></symbol><symbol id="grid"><path class="i" d="M4 4h16v16H4zM9 4v16m6-16v16M4 9h16M4 15h16"/></symbol>
+  <symbol id="eye"><path class="i" d="M3 12c4-7 14-7 18 0-4 7-14 7-18 0z"/><circle class="i" cx="12" cy="12" r="3"/></symbol><symbol id="lock"><rect class="i" x="6" y="10" width="12" height="10" rx="2"/><path class="i" d="M8 10V7a4 4 0 018 0v3"/></symbol>
+  <symbol id="trash"><path class="i" d="M7 7l1 13h8l1-13M6 7h12M9 4h6"/></symbol><symbol id="clock"><circle class="i" cx="12" cy="12" r="8"/><path class="i" d="M12 7v5l4 2"/></symbol>
+  <symbol id="track"><path class="i" d="M4 5h16v4H4zM4 15h16v4H4z"/></symbol><symbol id="import"><path class="i" d="M12 4v11m-4-4l4 4 4-4M5 19h14"/></symbol>
+ </defs>
+ <script type="application/ecmascript"><![CDATA[]]></script>
+ <!-- One reviewed source sheet; Android renders matching icons through StudioIconDrawable. -->
+ <g transform="translate(24 22)">
+  <g id="icons">
+   <g transform="translate(0 0)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#file"/></g><text class="t" x="70" y="65">文件</text></g>
+   <g transform="translate(154 0)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#save"/></g><text class="t" x="70" y="65">保存</text></g>
+   <g transform="translate(308 0)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#copy"/></g><text class="t" x="70" y="65">复制 / 粘贴</text></g>
+   <g transform="translate(462 0)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#undo"/></g><text class="t" x="70" y="65">撤销</text></g>
+   <g transform="translate(616 0)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#redo"/></g><text class="t" x="70" y="65">重做</text></g>
+   <g transform="translate(770 0)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#play"/></g><text class="t" x="70" y="65">播放 / 暂停</text></g>
+   <g transform="translate(0 92)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#brush"/></g><text class="t" x="70" y="65">画笔 / 设计</text></g>
+   <g transform="translate(154 92)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#eraser"/></g><text class="t" x="70" y="65">橡皮</text></g>
+   <g transform="translate(308 92)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#picker"/></g><text class="t" x="70" y="65">吸管</text></g>
+   <g transform="translate(462 92)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#shape"/></g><text class="t" x="70" y="65">形状 / 填充</text></g>
+   <g transform="translate(616 92)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#select"/></g><text class="t" x="70" y="65">选区 / 变形</text></g>
+   <g transform="translate(770 92)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#text"/></g><text class="t" x="70" y="65">文字 / 钢笔</text></g>
+   <g transform="translate(0 184)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#image"/></g><text class="t" x="70" y="65">插图</text></g>
+   <g transform="translate(154 184)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#layers"/></g><text class="t" x="70" y="65">图层</text></g>
+   <g transform="translate(308 184)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#track"/></g><text class="t" x="70" y="65">轨道 / 管理</text></g>
+   <g transform="translate(462 184)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#grid"/></g><text class="t" x="70" y="65">辅助线 / 平滑</text></g>
+   <g transform="translate(616 184)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#eye"/></g><text class="t" x="70" y="65">显示 / 隐藏</text></g>
+   <g transform="translate(770 184)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#lock"/></g><text class="t" x="70" y="65">锁定 / 解锁</text></g>
+   <g transform="translate(0 276)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#plus"/></g><text class="t" x="70" y="65">新建帧 / 轨道</text></g>
+   <g transform="translate(154 276)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#trash"/></g><text class="t" x="70" y="65">删除 / 清空</text></g>
+   <g transform="translate(308 276)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#clock"/></g><text class="t" x="70" y="65">帧时长</text></g>
+   <g transform="translate(462 276)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10) scale(-1 1) translate(-24 0)"><use href="#arrow"/></g><text class="t" x="70" y="65">上一帧 / 左移</text></g>
+   <g transform="translate(616 276)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#arrow"/></g><text class="t" x="70" y="65">下一帧 / 右移</text></g>
+   <g transform="translate(770 276)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#import"/></g><text class="t" x="70" y="65">导入 / 导出</text></g>
+   <g transform="translate(0 368)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#arrow"/></g><text class="t" x="70" y="65">最后绘制帧</text></g>
+   <g transform="translate(154 368)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#redo"/></g><text class="t" x="70" y="65">复位视图</text></g>
+   <g transform="translate(308 368)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#eye"/></g><text class="t" x="70" y="65">洋葱皮</text></g>
+   <g transform="translate(462 368)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#track"/></g><text class="t" x="70" y="65">循环区间</text></g>
+   <g transform="translate(616 368)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#layers"/></g><text class="t" x="70" y="65">合并 / 复制图层</text></g>
+   <g transform="translate(770 368)"><rect class="c" width="140" height="78" rx="10"/><g transform="translate(58 10)"><use href="#minus"/></g><text class="t" x="70" y="65">中断 / 关闭</text></g>
+  </g>
+ </g>
+ <text x="480" y="604" fill="#F3F5F8" font-family="sans-serif" font-size="18" text-anchor="middle">FrameCanvas Unified Line Icon System · 24×24 · 2px</text>
+</svg>

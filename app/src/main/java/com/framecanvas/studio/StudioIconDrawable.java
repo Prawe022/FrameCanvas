@@ -31,14 +31,14 @@ public final class StudioIconDrawable extends Drawable {
     @Override protected boolean onStateChange(int[] state){int color=colors.getColorForState(state,colors.getDefaultColor());if(color==resolvedColor)return false;resolvedColor=color;invalidateSelf();return true;}
     @Override public void draw(Canvas canvas){
         Rect b=getBounds();if(b.isEmpty())return;float scale=Math.min(b.width(),b.height())/24f;canvas.save();canvas.translate(b.centerX()-12f*scale,b.centerY()-12f*scale);canvas.scale(scale,scale);
-        paint.setColor(resolvedColor);paint.setAlpha(Math.round(colorAlpha(resolvedColor)*alpha/255f));paint.setStrokeWidth(1.8f);paint.setStyle(Paint.Style.STROKE);paint.setPathEffect(null);path.reset();
+        paint.setColor(resolvedColor);paint.setAlpha(Math.round(colorAlpha(resolvedColor)*alpha/255f));paint.setStrokeWidth(2.35f);paint.setStyle(Paint.Style.STROKE);paint.setPathEffect(null);path.reset();
         switch(icon){
             case FILE: box(canvas,5,3,14,18,2);canvas.drawLine(14,3,19,8,paint);canvas.drawLine(14,3,14,8,paint);canvas.drawLine(14,8,19,8,paint);break;
             case SAVE: box(canvas,4,4,16,16,2);canvas.drawRect(8,4,15,9,paint);canvas.drawRect(7,14,17,20,paint);break;
             case COPY: box(canvas,7,7,12,13,2);box(canvas,4,4,12,13,2);break;
             case LAST: canvas.drawLine(18,5,18,19,paint);canvas.drawLine(5,12,15,12,paint);canvas.drawLine(11,8,15,12,paint);canvas.drawLine(11,16,15,12,paint);break;
-            case RESET: arc(canvas,4,4,16,16,-40,285);canvas.drawLine(4,7,4,3,paint);canvas.drawLine(4,7,8,7,paint);break;
-            case PLAY: path.moveTo(8,5);path.lineTo(19,12);path.lineTo(8,19);path.close();canvas.drawPath(path,paint);break;
+            case RESET: arc(canvas,5,5,14,14,35,300);path.moveTo(18.5f,4.5f);path.lineTo(19.5f,9.5f);path.lineTo(14.5f,8.5f);canvas.drawPath(path,paint);break;
+            case PLAY: path.moveTo(8,5);path.lineTo(19,12);path.lineTo(8,19);path.close();paint.setStyle(Paint.Style.FILL);canvas.drawPath(path,paint);paint.setStyle(Paint.Style.STROKE);break;
             case PAUSE: canvas.drawLine(9,6,9,18,paint);canvas.drawLine(15,6,15,18,paint);break;
             case UNDO: curvedArrow(canvas,true);break;
             case REDO: curvedArrow(canvas,false);break;
@@ -46,8 +46,8 @@ public final class StudioIconDrawable extends Drawable {
             case ONION: canvas.drawCircle(9,12,6,paint);canvas.drawCircle(15,12,6,paint);break;
             case DESIGN: brush(canvas);canvas.drawLine(17,4,17,10,paint);canvas.drawLine(14,7,20,7,paint);break;
             case BRUSH: brush(canvas);break;
-            case ERASER: path.moveTo(5,15);path.lineTo(13,5);path.lineTo(20,12);path.lineTo(12,20);path.close();canvas.drawPath(path,paint);canvas.drawLine(9,11,16,18,paint);break;
-            case PICKER: canvas.drawLine(6,18,17,7,paint);canvas.drawCircle(18,6,2.5f,paint);canvas.drawLine(5,19,9,19,paint);break;
+            case ERASER: path.moveTo(4.5f,15);path.lineTo(12.5f,5);path.quadTo(13.5f,3.8f,14.7f,4.8f);path.lineTo(20,10);path.quadTo(21.2f,11.2f,20.2f,12.4f);path.lineTo(13.8f,20);path.lineTo(9,20);path.close();paint.setStyle(Paint.Style.FILL);canvas.drawPath(path,paint);paint.setStyle(Paint.Style.STROKE);canvas.drawLine(8.5f,11,16.2f,18,paint);break;
+            case PICKER: path.moveTo(5,18);path.lineTo(14.8f,8.2f);path.lineTo(18,11.4f);path.lineTo(8.2f,21.2f);path.lineTo(5,21.2f);path.close();paint.setStyle(Paint.Style.FILL);canvas.drawPath(path,paint);paint.setStyle(Paint.Style.STROKE);canvas.drawCircle(17.2f,6.8f,3f,paint);canvas.drawLine(14.8f,9,19.2f,4.6f,paint);break;
             case FILL: path.moveTo(6,10);path.lineTo(12,4);path.lineTo(19,11);path.lineTo(12,18);path.close();canvas.drawPath(path,paint);canvas.drawLine(5,19,19,19,paint);break;
             case SHAPE: canvas.drawRect(4,5,12,13,paint);canvas.drawCircle(16,16,4,paint);break;
             case SELECT: paint.setPathEffect(new DashPathEffect(new float[]{2.5f,2f},0));canvas.drawRect(4,4,20,20,paint);paint.setPathEffect(null);break;
@@ -80,8 +80,8 @@ public final class StudioIconDrawable extends Drawable {
     }
     private void box(Canvas c,float x,float y,float w,float h,float r){c.drawRoundRect(new RectF(x,y,x+w,y+h),r,r,paint);}
     private void arc(Canvas c,float x,float y,float w,float h,float start,float sweep){c.drawArc(new RectF(x,y,x+w,y+h),start,sweep,false,paint);}
-    private void brush(Canvas c){c.drawLine(7,18,17,8,paint);path.moveTo(5,20);path.quadTo(9,20,10,16);path.lineTo(8,14);path.quadTo(4,15,5,20);c.drawPath(path,paint);c.drawLine(15.5f,6.5f,18.5f,9.5f,paint);}
-    private void curvedArrow(Canvas c,boolean left){arc(c,5,6,14,12,left?145:-325,left?215:215);float x=left?5:19;c.drawLine(x,8,left?5:19,4,paint);c.drawLine(x,8,left?9:15,8,paint);}
+    private void brush(Canvas c){path.moveTo(10,15);path.lineTo(16.5f,6.5f);path.quadTo(17.5f,5.2f,18.8f,6.3f);path.lineTo(20,7.5f);path.quadTo(21,8.5f,19.8f,9.7f);path.lineTo(12,17);path.close();paint.setStyle(Paint.Style.FILL);c.drawPath(path,paint);path.reset();path.moveTo(11.5f,16);path.quadTo(10,21,4.5f,20);path.quadTo(6.2f,18.5f,5.7f,16.5f);path.quadTo(6.3f,13.5f,9.2f,14.3f);path.close();c.drawPath(path,paint);paint.setStyle(Paint.Style.STROKE);}
+    private void curvedArrow(Canvas c,boolean left){path.moveTo(left?9:15,6);path.lineTo(left?4:20,11);path.lineTo(left?9:15,16);c.drawPath(path,paint);path.reset();path.moveTo(left?5:19,11);path.cubicTo(left?9:15,7,left?17:7,7,left?20:4,15);c.drawPath(path,paint);}
     private void arrow(Canvas c,boolean right){float a=right?18:6,b=right?6:18;c.drawLine(b,12,a,12,paint);c.drawLine(right?14:10,8,a,12,paint);c.drawLine(right?14:10,16,a,12,paint);}
     private void verticalArrow(Canvas c,boolean down){float a=down?18:6,b=down?6:18;c.drawLine(12,b,12,a,paint);c.drawLine(8,down?14:10,12,a,paint);c.drawLine(16,down?14:10,12,a,paint);}
     private void eye(Canvas c,boolean crossed){path.moveTo(3,12);path.cubicTo(7,5,17,5,21,12);path.cubicTo(17,19,7,19,3,12);path.close();c.drawPath(path,paint);c.drawCircle(12,12,3,paint);if(crossed){c.drawLine(4,4,20,20,paint);}}

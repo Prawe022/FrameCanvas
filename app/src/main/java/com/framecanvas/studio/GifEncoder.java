@@ -21,6 +21,7 @@ public final class GifEncoder implements AutoCloseable {
     private final int width;
     private final int height;
     private final int delayCs;
+    private int[] previousPixels;
     private boolean closed;
 
     public GifEncoder(OutputStream out, int width, int height, int fps) throws IOException {
@@ -41,9 +42,14 @@ public final class GifEncoder implements AutoCloseable {
             throw new IllegalArgumentException("All GIF frames must have the same size");
         }
 
-        Palette frame = quantize(bitmap);
+        int[] pixels=new int[width*height];bitmap.getPixels(pixels,0,width,0,0,width,height);
+        int left=0,top=0,right=width,bottom=height;
+        if(previousPixels!=null){left=width;top=height;right=bottom=0;for(int y=0;y<height;y++)for(int x=0;x<width;x++){int at=y*width+x;if((pixels[at]&0x00ffffff)!=(previousPixels[at]&0x00ffffff)){if(x<left)left=x;if(x>=right)right=x+1;if(y<top)top=y;if(y>=bottom)bottom=y+1;}}if(right<=left||bottom<=top){left=top=0;right=bottom=1;}}
+        int frameWidth=right-left,frameHeight=bottom-top;int[] region;
+        if(left==0&&top==0&&frameWidth==width&&frameHeight==height)region=pixels;else{region=new int[frameWidth*frameHeight];for(int y=0;y<frameHeight;y++)System.arraycopy(pixels,(top+y)*width+left,region,y*frameWidth,frameWidth);}
+        Palette frame = quantize(region);
         writeGraphicControlExtension(Math.max(2, Math.round(delayMs / 10f)));
-        writeImageDescriptor();
+        writeImageDescriptor(left,top,frameWidth,frameHeight);
         out.write(frame.colors);
         byte[] compressed = lzwCompress(frame.indexes);
         out.write(8); // LZW minimum code size
@@ -55,6 +61,7 @@ public final class GifEncoder implements AutoCloseable {
             offset += length;
         }
         out.write(0);
+        previousPixels=pixels;
     }
 
     private void writeHeader() throws IOException {
@@ -92,18 +99,16 @@ public final class GifEncoder implements AutoCloseable {
         out.write(0);
     }
 
-    private void writeImageDescriptor() throws IOException {
+    private void writeImageDescriptor(int left,int top,int frameWidth,int frameHeight) throws IOException {
         out.write(0x2C);
-        writeShort(0);
-        writeShort(0);
-        writeShort(width);
-        writeShort(height);
+        writeShort(left);
+        writeShort(top);
+        writeShort(frameWidth);
+        writeShort(frameHeight);
         out.write(0x87); // adaptive 256-color local table, no interlace
     }
 
-    private Palette quantize(Bitmap bitmap) {
-        int[] pixels = new int[width * height];
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+    private Palette quantize(int[] pixels) {
         int[] histogram = new int[32768];
         for (int color : pixels) histogram[bin(color)]++;
         int uniqueCount = 0;
@@ -270,6 +275,7 @@ public final class GifEncoder implements AutoCloseable {
     @Override public void close() throws IOException {
         if (closed) return;
         closed = true;
+        previousPixels=null;
         out.write(0x3B);
         out.flush();
     }

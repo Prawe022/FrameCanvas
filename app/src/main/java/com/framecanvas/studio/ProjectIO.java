@@ -8,7 +8,9 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +21,7 @@ import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
+import java.util.zip.Deflater;
 
 public final class ProjectIO {
     private static final int MAX_FRAMES = 10000;
@@ -69,6 +72,10 @@ public final class ProjectIO {
         JSONArray frameArray = new JSONArray();
         Map<String, File> gifSources = new HashMap<>();
 
+        // Convert dirty in-memory pixels once. The manifest and ZIP writer below then stream
+        // the cached lossless files directly instead of decoding and PNG-compressing them again.
+        for(AnimationFrame frame:frames)frame.cacheAndRelease();
+
         for (int i = 0; i < frames.size(); i++) {
             AnimationFrame frame = frames.get(i);
             JSONObject frameJson = new JSONObject();
@@ -80,7 +87,7 @@ public final class ProjectIO {
                 String sourcePath = "sources/" + gifSource.id() + ".gif";
                 frameJson.put("gifSource", sourcePath); frameJson.put("gifTimeMs", gifSource.timeMs());
                 frameJson.put("reference", JSONObject.NULL); gifSources.put(sourcePath, gifSource.file());
-            } else frameJson.put("reference", frame.hasReference() ? "reference/" + i + ".png" : JSONObject.NULL);
+            } else frameJson.put("reference", frame.hasReference() ? cacheEntry("reference/" + i,frame.referenceCacheFile()) : JSONObject.NULL);
             JSONArray layers = new JSONArray();
             for (int j = 0; j < frame.layers.size(); j++) {
                 FrameLayer layer = frame.layers.get(j);
@@ -89,7 +96,8 @@ public final class ProjectIO {
                 layerJson.put("visible", layer.visible);
                 layerJson.put("locked", layer.locked);
                 layerJson.put("opacity", layer.opacity);
-                layerJson.put("image", layer.hasPixels() ? "layers/" + i + "/" + j + ".png" : JSONObject.NULL);
+                layerJson.put("track", layer.trackId);
+                layerJson.put("image", layer.hasPixels() ? cacheEntry("layers/" + i + "/" + j,layer.cacheFile()) : JSONObject.NULL);
                 layers.put(layerJson);
             }
             frameJson.put("layers", layers);
@@ -98,6 +106,9 @@ public final class ProjectIO {
         manifest.put("frames", frameArray);
 
         try (ZipOutputStream zip = new ZipOutputStream(output)) {
+            // Frame cache entries are already compressed; recompressing them wastes most of
+            // the save time and rarely reduces the project meaningfully.
+            zip.setLevel(Deflater.NO_COMPRESSION);
             zip.putNextEntry(new ZipEntry("project.json"));
             zip.write(manifest.toString().getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
@@ -105,11 +116,10 @@ public final class ProjectIO {
             for (Map.Entry<String, File> source : gifSources.entrySet()) writeFile(zip, source.getKey(), source.getValue());
             for (int i = 0; i < frames.size(); i++) {
                 AnimationFrame frame = frames.get(i);
-                if (frame.gifSource() == null && frame.hasReference()) writeBitmap(zip, "reference/" + i + ".png", frame.referenceBitmap());
+                if (frame.gifSource() == null && frame.hasReference()) writeFile(zip, cacheEntry("reference/" + i,frame.referenceCacheFile()),frame.referenceCacheFile());
                 for (int j = 0; j < frame.layers.size(); j++) {
-                    if (frame.layers.get(j).hasPixels()) writeBitmap(zip, "layers/" + i + "/" + j + ".png", frame.layers.get(j).bitmap());
+                    FrameLayer layer=frame.layers.get(j);if(layer.hasPixels())writeFile(zip,cacheEntry("layers/"+i+"/"+j,layer.cacheFile()),layer.cacheFile());
                 }
-                frame.cacheAndRelease();
                 report(progress, 10 + (i + 1) * 88 / frames.size());
             }
             zip.finish();
@@ -120,6 +130,8 @@ public final class ProjectIO {
     private static void report(ProgressListener listener, int percent) {
         if (listener != null) listener.onProgress(Math.max(0, Math.min(100, percent)));
     }
+
+    private static String cacheEntry(String base,File file){return base+(file!=null&&file.getName().endsWith(".fcr")?".fcr":file!=null&&file.getName().endsWith(".fcf")?".fcf":".png");}
 
     public static Project load(InputStream input) throws Exception {
         Map<String, File> entries = new HashMap<>();
@@ -200,6 +212,7 @@ public final class ProjectIO {
                     layer.visible = layerJson.optBoolean("visible", true);
                     layer.locked = layerJson.optBoolean("locked", false);
                     layer.opacity = Math.max(0, Math.min(255, layerJson.optInt("opacity", 255)));
+                    layer.trackId = Math.max(0, layerJson.optInt("track", 0));
                     frame.layers.add(layer);
                 }
                 frame.selectedLayer = Math.max(0, Math.min(frameJson.optInt("selectedLayer", 0), frame.layers.size() - 1));
@@ -222,7 +235,8 @@ public final class ProjectIO {
 
     private static void writeBitmap(ZipOutputStream zip, String path, Bitmap bitmap) throws IOException {
         zip.putNextEntry(new ZipEntry(path));
-        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, zip)) throw new IOException("PNG 写入失败");
+        OutputStream interruptible=new FilterOutputStream(zip){private void check() throws InterruptedIOException{if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("保存已中断");}@Override public void write(int b)throws IOException{check();out.write(b);}@Override public void write(byte[] b,int off,int len)throws IOException{check();out.write(b,off,len);}};
+        if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, interruptible)) throw new IOException("PNG 写入失败");
         zip.closeEntry();
     }
 
@@ -230,7 +244,7 @@ public final class ProjectIO {
         zip.putNextEntry(new ZipEntry(path));
         try (FileInputStream input = new FileInputStream(file)) {
             byte[] buffer = new byte[64 * 1024]; int count;
-            while ((count = input.read(buffer)) >= 0) zip.write(buffer, 0, count);
+            while ((count = input.read(buffer)) >= 0) {if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("保存已中断");zip.write(buffer, 0, count);}
         }
         zip.closeEntry();
     }
@@ -252,6 +266,8 @@ public final class ProjectIO {
         String lower = name.toLowerCase(java.util.Locale.US);
         if (lower.endsWith(".gif")) return ".gif";
         if (lower.endsWith(".png")) return ".png";
+        if (lower.endsWith(".fcf")) return ".fcf";
+        if (lower.endsWith(".fcr")) return ".fcr";
         return ".bin";
     }
 

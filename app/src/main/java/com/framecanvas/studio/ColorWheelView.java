@@ -39,7 +39,7 @@ public final class ColorWheelView extends View {
 
     public void setListener(Listener listener) { this.listener = listener; }
     public int getColor() { return Color.HSVToColor(hsv); }
-    public void setColor(int color) { Color.colorToHSV(color, hsv); invalidate(); }
+    public void setColor(int color) { Color.colorToHSV(color, hsv);if(square.width()>0)updateSquareShader();invalidate(); }
 
     @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int requested = Math.min(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec));

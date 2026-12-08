@@ -7,11 +7,11 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'com.framecanvas.studio'
+        applicationId 'com.framecanvas.studio.diagnostic'
         minSdk 26
         targetSdk 35
-        versionCode 1000
-        versionName '1.0'
+        versionCode 1046
+        versionName '1.0.2'
     }
 
     buildTypes {

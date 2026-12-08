@@ -15,7 +15,7 @@ import java.util.ArrayDeque;
 /** 256px transparent stamp designer mirroring the reference Kivy workflow. */
 public final class BrushTipDesignerView extends View {
     public enum Mode { DRAW, ERASER, CIRCLE, SQUARE, TRIANGLE, STAR, CURRENT_BRUSH }
-    private static final int W=512,H=320;
+    private static final int W=512,H=512;
     private final Bitmap image=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
     private final Canvas target=new Canvas(image);private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
     private final StampBrushEngine existingEngine=new StampBrushEngine();private BrushSettings existingBrush;
