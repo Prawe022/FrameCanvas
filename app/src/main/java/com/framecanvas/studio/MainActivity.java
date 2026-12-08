@@ -605,6 +605,8 @@ public final class MainActivity extends Activity {
         panel.addView(brushPreview, previewParams);
         panel.addView(text("笔刷库（内置 CC0 开源笔刷）", 12, MUTED));
         Spinner spinner = new Spinner(this);
+        spinner.setDropDownVerticalOffset(dp(4));
+        spinner.setDropDownWidth(dp(330));
         BrushPresetAdapter presetAdapter = new BrushPresetAdapter(this, canvasView.brushes()); spinner.setAdapter(presetAdapter);
         spinner.setSelection(presetAdapter.positionForSourceIndex(canvasView.selectedBrushIndex()));
         spinner.setBackgroundColor(Color.rgb(58, 62, 78));
