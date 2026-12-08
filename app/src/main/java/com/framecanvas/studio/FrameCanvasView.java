@@ -277,6 +277,7 @@ public final class FrameCanvasView extends View {
             current.invalidatePreview();
         } else {
             AnimationFrame removed = frames.remove(currentIndex);
+            current = null;
             removed.recycle();
             selectFrame(Math.min(currentIndex, frames.size() - 1));
         }
