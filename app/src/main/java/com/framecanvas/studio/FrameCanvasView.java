@@ -39,8 +39,8 @@ public final class FrameCanvasView extends View {
     private final Paint checkerPaint = new Paint();
     private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final StampBrushEngine brushEngine = new StampBrushEngine();
-    private final BitmapFallbackRenderer analyticRenderer = new BitmapFallbackRenderer();
+    private final LegacyStampBrushRenderer brushEngine = new LegacyStampBrushRenderer();
+    private final OpenGLStampRenderer gpuRenderer = new OpenGLStampRenderer();
     private final StrokePoint rendererPoint = new StrokePoint();
     private BrushRenderer activeRenderer;
     private final Matrix canvasToView = new Matrix();
@@ -141,7 +141,8 @@ public final class FrameCanvasView extends View {
         current = frames.get(0);
         brushLibrary = new BrushLibrary(getContext());
         brushEngine.prepare(brushLibrary.current());
-        analyticRenderer.initialize();
+        gpuRenderer.initialize();
+        BrushAssetGenerator.ensureDebugSheet(getContext());
         for (int i=0;i<ShapeType.values().length;i++) { shapeColors[i]=Color.rgb(35,35,42); shapeWidths[i]=12f; shapeOpacities[i]=1f; shapeCornerRadii[i]=36f; }
     }
 
@@ -155,6 +156,7 @@ public final class FrameCanvasView extends View {
     public void addImportedBrush(BrushSettings brush) { brushLibrary.addAndSelect(brush);brushEngine.prepare(brush());invalidate(); }
     public int installImportedBrushes(List<BrushSettings> brushes) throws Exception { int count=brushLibrary.installAllAndSelect(brushes);if(count>0)brushEngine.prepare(brush());invalidate();return count; }
     public void saveBrushSettings() { brushLibrary.saveCurrent(); }
+    public String currentBrushEngineLabel(){if(useHighQualityRenderer(brush()))return gpuRenderer.hasActiveGlContext()?"高质量 GPU 引擎":"旧兼容引擎（设备 EGL 不可用）";return "旧兼容引擎";}
     public void resetCurrentBrush() { brushLibrary.resetCurrent(); invalidate(); }
     public void setSilkySmoothing(boolean enabled) { silkySmoothing = enabled; brushEngine.setSilky(enabled); }
     public boolean isSilkySmoothing() { return silkySmoothing; }
@@ -328,6 +330,7 @@ public final class FrameCanvasView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        if(activeRenderer!=null)activeRenderer.render();
         updateMatrices();
         canvas.save();
         canvas.concat(canvasToView);
@@ -428,7 +431,7 @@ public final class FrameCanvasView extends View {
         float scale = (float) Math.hypot(values[Matrix.MSCALE_X], values[Matrix.MSKEW_Y]);
         // Cursor represents the configured physical diameter. Keeping it pressure-
         // independent prevents Xiaomi stylus hover/contact size jumps.
-        float pressureFactor=cursorHovering?1f:StampBrushEngine.footprintFactor(brush(),cursorPressure);float halfW = Math.max(4f, brush().size * pressureFactor * scale * 0.5f);
+        float pressureFactor=cursorHovering?1f:LegacyStampBrushRenderer.footprintFactor(brush(),cursorPressure);float halfW = Math.max(4f, brush().size * pressureFactor * scale * 0.5f);
         float halfH = halfW * Math.max(0.08f, Math.min(1f, brush().roundness));
         canvas.save(); canvas.translate(point[0], point[1]); canvas.rotate(userRotation + brush().angle);
         RectF outline = new RectF(-halfW, -halfH, halfW, halfH);
@@ -550,7 +553,7 @@ public final class FrameCanvasView extends View {
                 lastY = y;
                 lastPressure = event.getPressure();
                 lastTilt=event.getAxisValue(MotionEvent.AXIS_TILT);lastOrientation=event.getAxisValue(MotionEvent.AXIS_ORIENTATION);lastPointTime=event.getEventTime();
-                if(useAnalyticRenderer(brush())){activeRenderer=analyticRenderer;activeRenderer.setTarget(current.currentLayer().editBitmap());activeRenderer.importBrush(BrushPreset.from(brush()));activeRenderer.beginStroke(rendererPoint.set(x,y,lastPressure,lastTilt,lastOrientation,lastPointTime));}
+                if(useHighQualityRenderer(brush())){activeRenderer=gpuRenderer;activeRenderer.setTarget(current.currentLayer().editBitmap());activeRenderer.importBrush(BrushPreset.from(brush()));activeRenderer.beginStroke(rendererPoint.set(x,y,lastPressure,lastTilt,lastOrientation,lastPointTime));}
                 else{activeRenderer=null;brushEngine.begin(new Canvas(current.currentLayer().editBitmap()),brush(),x,y,lastPressure,lastTilt,lastOrientation);}
                 invalidate();
                 return true;
@@ -905,9 +908,9 @@ public final class FrameCanvasView extends View {
         invalidate();
     }
 
-    private static boolean useAnalyticRenderer(BrushSettings brush){return brush.type==BrushSettings.Type.ERASER||(brush.type==BrushSettings.Type.INKING&&(brush.tipShape==BrushSettings.TipShape.ROUND||brush.tipShape==BrushSettings.TipShape.POINTED));}
+    public static boolean useHighQualityRenderer(BrushSettings brush){String name=brush.presetName==null?"":brush.presetName;return brush.type==BrushSettings.Type.ERASER||brush.type==BrushSettings.Type.PENCIL||brush.type==BrushSettings.Type.MARKER||brush.type==BrushSettings.Type.AIRBRUSH||(brush.type==BrushSettings.Type.INKING&&(brush.tipShape==BrushSettings.TipShape.ROUND||brush.tipShape==BrushSettings.TipShape.POINTED||brush.tipShape==BrushSettings.TipShape.CHISEL))||name.contains("炭")||name.contains("水彩");}
 
-    @Override protected void onDetachedFromWindow(){if(activeRenderer!=null)activeRenderer.cancelStroke();analyticRenderer.release();super.onDetachedFromWindow();}
+    @Override protected void onDetachedFromWindow(){if(activeRenderer!=null)activeRenderer.cancelStroke();gpuRenderer.release();super.onDetachedFromWindow();}
 
     private int sampleColor(int x, int y) {
         x = Math.max(0, Math.min(canvasWidth() - 1, x));

@@ -287,6 +287,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 6, 5, "导入画笔（.myb / PNG）");
         menu.getMenu().add(0, 7, 6, "导出 GIF");
         menu.getMenu().add(0, 8, 7, "导出 MP4");
+        menu.getMenu().add(0, 9, 8, "运行七支画笔对比测试");
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: showNewProjectDialog(); return true;
@@ -297,6 +298,7 @@ public final class MainActivity extends Activity {
                 case 6: openBrushPicker(); return true;
                 case 7: openGifExporter(); return true;
                 case 8: openMp4Exporter(); return true;
+                case 9: startActivity(new Intent(this, BrushComparisonActivity.class)); return true;
                 default: return false;
             }
         });
@@ -595,6 +597,8 @@ public final class MainActivity extends Activity {
         brushPresetLabel = text(canvasView.brush().presetName, 17, TEXT);
         brushPresetLabel.setTypeface(brushPresetLabel.getTypeface(), 1);
         panel.addView(brushPresetLabel);
+        String engineLabel=canvasView.currentBrushEngineLabel();TextView engine=text("当前使用："+engineLabel,12,engineLabel.startsWith("高质量")?Color.rgb(96,220,150):Color.rgb(255,176,82));panel.addView(engine);
+        if(!engineLabel.startsWith("高质量"))panel.addView(text("该画笔正在使用旧兼容引擎，纹理和边缘效果可能较差",11,Color.rgb(255,176,82)));
         Button importer = panelButton("导入 .myb 或 PNG 笔尖");
         importer.setOnClickListener(v -> openBrushPicker());
         panel.addView(importer);
