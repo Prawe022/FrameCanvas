@@ -19,7 +19,6 @@ public final class AnimationFrame {
     private final int height;
     private Bitmap reference;
     private GifFrameSource gifSource;
-    private boolean referenceVisible = true;
     private Bitmap preview;
     private File referenceCache;
     private boolean referenceDirty;
@@ -37,10 +36,8 @@ public final class AnimationFrame {
     public FrameLayer currentLayer() { return layers.get(selectedLayer); }
     public boolean hasReference() { return gifSource != null || reference != null || (referenceCache != null && referenceCache.isFile()); }
     public GifFrameSource gifSource() { return gifSource; }
-    public boolean isReferenceVisible() { return referenceVisible; }
-    public synchronized void setReferenceVisible(boolean visible) { if(referenceVisible==visible)return;referenceVisible=visible;invalidatePreview(); }
 
-    public synchronized Bitmap referenceBitmap() {
+    public Bitmap referenceBitmap() {
         if (reference == null) reference = gifSource != null ? gifSource.render(width, height) : FrameDiskCache.read(referenceCache, width, height);
         return reference;
     }
@@ -49,32 +46,25 @@ public final class AnimationFrame {
         setReference(value,true);
     }
 
-    public synchronized void setReference(Bitmap value,boolean createPreview) {
+    public void setReference(Bitmap value,boolean createPreview) {
         if (reference != null && reference != value && !reference.isRecycled()) reference.recycle();
         FrameDiskCache.delete(referenceCache); referenceCache = null;
-        if (gifSource != null) gifSource.release();
         gifSource = null; reference = value; referenceDirty = value != null; invalidatePreview();
         if (value != null&&createPreview) preview = scaledPreview(value);
     }
 
-    public synchronized void setGifSource(GifFrameSource value) {
+    public void setGifSource(GifFrameSource value) {
         if (reference != null && !reference.isRecycled()) reference.recycle();
         reference = null; FrameDiskCache.delete(referenceCache); referenceCache = null;
-        if (gifSource != null && gifSource != value) gifSource.release();
         gifSource = value; referenceDirty = false; invalidatePreview();
     }
 
-    public synchronized Bitmap previewBitmap() {
+    public Bitmap previewBitmap() {
         if (preview == null) {
             boolean drawingEmpty = true;
             for (FrameLayer layer : layers) if (layer.hasPixels()) { drawingEmpty = false; break; }
-            if (referenceVisible && gifSource != null && drawingEmpty) {
-                preview = gifSource.renderPreview(106,82);
-            } else if (!referenceVisible || !hasReference()) {
-                Bitmap small=Bitmap.createBitmap(106,82,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(small);canvas.drawColor(Color.WHITE);
-                Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-                for(FrameLayer layer:layers){if(!layer.visible||!layer.hasPixels())continue;Bitmap thumb=layer.safeThumbnailBitmap(106,82);paint.setAlpha(layer.opacity);canvas.drawBitmap(thumb,0,0,paint);thumb.recycle();}
-                preview=small.copy(Bitmap.Config.RGB_565,false);small.recycle();
+            if (gifSource != null && drawingEmpty) {
+                Bitmap source = gifSource.render(width, height); preview = scaledPreview(source); source.recycle();
             } else {
                 Bitmap composite = composite(Color.WHITE);
                 preview = scaledPreview(composite); composite.recycle(); cacheAndRelease();
@@ -87,15 +77,14 @@ public final class AnimationFrame {
 
     public boolean hasPreview() { return preview != null && !preview.isRecycled(); }
 
-    public synchronized void invalidatePreview() { if (preview != null && !preview.isRecycled()) preview.recycle(); preview = null; }
+    public void invalidatePreview() { if (preview != null && !preview.isRecycled()) preview.recycle(); preview = null; }
 
     public AnimationFrame duplicate() {
         cacheAndRelease();
         AnimationFrame copy = new AnimationFrame(width, height);
         copy.layers.get(0).recycle(); copy.layers.clear();
         copy.referenceCache = FrameDiskCache.copy(referenceCache);
-        copy.gifSource = gifSource == null ? null : gifSource.copy();
-        copy.referenceVisible = referenceVisible;
+        copy.gifSource = gifSource;
         if (preview != null) copy.preview = preview.copy(Bitmap.Config.RGB_565, false);
         for (FrameLayer layer : layers) copy.layers.add(layer.copy());
         copy.selectedLayer = Math.min(selectedLayer, copy.layers.size() - 1);
@@ -118,19 +107,8 @@ public final class AnimationFrame {
     }
     public void duplicateLayer() { if (layers.size() < 32) { layers.add(selectedLayer + 1, currentLayer().duplicate()); selectedLayer++; clearHistory(); } }
     public void deleteLayer() {
-        if (layers.size() == 1) { clearLayerWithoutAllocation(0); return; }
+        if (layers.size() == 1) { checkpoint(); currentLayer().editBitmap().eraseColor(Color.TRANSPARENT); return; }
         layers.remove(selectedLayer).recycle(); selectedLayer = Math.min(selectedLayer, layers.size() - 1); clearHistory();
-    }
-    public synchronized boolean clearLayerWithoutAllocation(int index) {
-        if (index < 0 || index >= layers.size()) return false;
-        boolean changed = layers.get(index).clearWithoutAllocation();
-        if (changed) { clearHistory(); invalidatePreview(); }
-        return changed;
-    }
-    public synchronized void clearAllContentWithoutAllocation() {
-        setReference(null, false);
-        for (FrameLayer layer : layers) layer.clearWithoutAllocation();
-        clearHistory(); invalidatePreview();
     }
     public void moveLayer(int direction) {
         int target = selectedLayer + direction; if (target < 0 || target >= layers.size()) return;
@@ -162,7 +140,7 @@ public final class AnimationFrame {
     public Bitmap composite(int backgroundColor) {
         Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888); Canvas canvas = new Canvas(out);
         canvas.drawColor(backgroundColor); Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        Bitmap ref = referenceVisible ? referenceBitmap() : null; if (ref != null) canvas.drawBitmap(ref, 0, 0, paint); drawLayers(canvas, paint); return out;
+        Bitmap ref = referenceBitmap(); if (ref != null) canvas.drawBitmap(ref, 0, 0, paint); drawLayers(canvas, paint); return out;
     }
     public Bitmap transparentComposite() {
         Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888); drawLayers(new Canvas(out), new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG)); return out;
@@ -176,18 +154,10 @@ public final class AnimationFrame {
         paint.setAlpha(255);
     }
 
-    public synchronized void cacheAndRelease() {
-        cacheAndRelease(false);
-    }
-
-    public synchronized void cacheVideoReferenceAndRelease() {
-        cacheAndRelease(true);
-    }
-
-    private void cacheAndRelease(boolean fastReference) {
+    public void cacheAndRelease() {
         if (reference != null) {
             if (referenceDirty && gifSource == null) {
-                try { File replacement = fastReference ? FrameDiskCache.writeFast(reference) : FrameDiskCache.write(reference); FrameDiskCache.delete(referenceCache); referenceCache = replacement; referenceDirty = false; }
+                try { File replacement = FrameDiskCache.write(reference); FrameDiskCache.delete(referenceCache); referenceCache = replacement; referenceDirty = false; }
                 catch (Exception e) { throw new IllegalStateException(e); }
             }
             if (!reference.isRecycled()) reference.recycle(); reference = null;
@@ -195,10 +165,9 @@ public final class AnimationFrame {
         for (FrameLayer layer : layers) layer.cacheAndRelease();
     }
 
-    public synchronized void recycle() {
+    public void recycle() {
         if (reference != null && !reference.isRecycled()) reference.recycle(); reference = null;
         FrameDiskCache.delete(referenceCache); referenceCache = null;
-        if (gifSource != null) gifSource.release(); gifSource = null;
         invalidatePreview();
         for (FrameLayer layer : layers) layer.recycle(); clearHistory();
     }

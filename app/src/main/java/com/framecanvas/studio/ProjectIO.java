@@ -75,7 +75,6 @@ public final class ProjectIO {
             JSONObject frameJson = new JSONObject();
             frameJson.put("durationMs", frame.durationMs);
             frameJson.put("selectedLayer", frame.selectedLayer);
-            frameJson.put("referenceVisible", frame.isReferenceVisible());
             GifFrameSource gifSource = frame.gifSource();
             if (gifSource != null) {
                 String sourcePath = "sources/" + gifSource.id() + ".gif";
@@ -152,7 +151,6 @@ public final class ProjectIO {
                 frame.layers.get(0).recycle();
                 frame.layers.clear();
                 frame.durationMs = Math.max(20, Math.min(10_000, frameJson.optInt("durationMs", 83)));
-                frame.setReferenceVisible(frameJson.optBoolean("referenceVisible", true));
                 String referenceName = frameJson.isNull("reference") ? "" : frameJson.optString("reference", "");
                 String gifName = frameJson.isNull("gifSource") ? "" : frameJson.optString("gifSource", "");
                 if (!gifName.isEmpty()) {

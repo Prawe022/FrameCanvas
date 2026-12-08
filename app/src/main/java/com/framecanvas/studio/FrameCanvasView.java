@@ -47,7 +47,6 @@ public final class FrameCanvasView extends View {
     private final Matrix viewToCanvas = new Matrix();
     private final RectF destination = new RectF();
     private final List<AnimationFrame> frames = new ArrayList<>();
-    private final List<AnimationFrame> warmFrames = new ArrayList<>();
     private BrushLibrary brushLibrary;
 
     private AnimationFrame current;
@@ -145,7 +144,6 @@ public final class FrameCanvasView extends View {
         setLayerType(View.LAYER_TYPE_HARDWARE, null);
         frames.add(new AnimationFrame(1280, 720));
         current = frames.get(0);
-        warmFrames.add(current);
         brushLibrary = new BrushLibrary(getContext());
         brushEngine.prepare(brushLibrary.current());
         for (int i=0;i<ShapeType.values().length;i++) { shapeColors[i]=Color.rgb(35,35,42); shapeWidths[i]=12f; shapeOpacities[i]=1f; shapeCornerRadii[i]=36f; }
@@ -229,11 +227,8 @@ public final class FrameCanvasView extends View {
     public int canvasHeight() { return current.height(); }
 
     public void setFrames(List<AnimationFrame> imported) {
-        warmFrames.clear();
         for (AnimationFrame frame : frames) frame.recycle();
         frames.clear();
-        current = null;
-        currentIndex = -1;
         frames.addAll(imported);
         if (frames.isEmpty()) frames.add(new AnimationFrame(1280, 720));
         resetTransform();
@@ -241,44 +236,12 @@ public final class FrameCanvasView extends View {
     }
 
     public void selectFrame(int index) {
-        selectFrame(index, true);
-    }
-
-    public void selectFrameSilently(int index) {
-        selectFrame(index, false);
-    }
-
-    private void selectFrame(int index, boolean notifyListener) {
         if (frames.isEmpty()) return;
-        int target = Math.max(0, Math.min(index, frames.size() - 1));
-        if (currentIndex == target && current == frames.get(target)) {
-            keepFrameWarm(current);
-            invalidate();
-            return;
-        }
-        AnimationFrame previous = current;
-        currentIndex = target;
+        if (current != null && current != frames.get(Math.max(0, Math.min(index, frames.size() - 1)))) current.cacheAndRelease();
+        currentIndex = Math.max(0, Math.min(index, frames.size() - 1));
         current = frames.get(currentIndex);
-        keepFrameWarm(previous);
-        keepFrameWarm(current);
-        trimWarmFrames();
         invalidate();
-        if (notifyListener && listener != null) listener.onFrameChanged();
-    }
-
-    private void keepFrameWarm(AnimationFrame frame) {
-        if (frame == null) return;
-        warmFrames.remove(frame);
-        warmFrames.add(frame);
-    }
-
-    private void trimWarmFrames() {
-        long pixels = Math.max(1L, (long) canvasWidth() * canvasHeight());
-        int limit = Math.max(2, Math.min(10, (int) (12_000_000L / pixels)));
-        while (warmFrames.size() > limit) {
-            AnimationFrame frame = warmFrames.remove(0);
-            if (frame != current && frames.contains(frame)) frame.cacheAndRelease();
-        }
+        if (listener != null) listener.onFrameChanged();
     }
 
     public void addBlankFrame(int durationMs) {
@@ -309,25 +272,23 @@ public final class FrameCanvasView extends View {
 
     public void deleteCurrentFrame() {
         if (frames.size() == 1) {
-            current.clearAllContentWithoutAllocation();
+            current.checkpoint();
+            current.currentLayer().editBitmap().eraseColor(Color.TRANSPARENT);
+            current.invalidatePreview();
         } else {
             AnimationFrame removed = frames.remove(currentIndex);
-            warmFrames.remove(removed);
-            currentIndex = Math.min(currentIndex, frames.size() - 1);
-            current = frames.get(currentIndex);
-            keepFrameWarm(current);
-            if(lastDrawnFrame==removed)lastDrawnFrame=null;
-            postDelayed(removed::recycle,2000);
+            removed.recycle();
+            selectFrame(Math.min(currentIndex, frames.size() - 1));
         }
         invalidate();
     }
 
-    public boolean moveCurrentFrame(int direction) {
+    public void moveCurrentFrame(int direction) {
         int target = currentIndex + direction;
-        if (target < 0 || target >= frames.size()) return false;
+        if (target < 0 || target >= frames.size()) return;
         AnimationFrame moving = frames.remove(currentIndex);
         frames.add(target, moving);
-        currentIndex=target;current=moving;invalidate();return true;
+        selectFrame(target);
     }
 
     public void addLayer() { current.addLayer(); notifyFrameChanged(); }
@@ -388,7 +349,7 @@ public final class FrameCanvasView extends View {
         canvas.concat(canvasToView);
         drawCanvasBackdrop(canvas);
         canvas.clipRect(0, 0, canvasWidth(), canvasHeight());
-        Bitmap reference = current.isReferenceVisible() ? current.referenceBitmap() : null;
+        Bitmap reference = current.referenceBitmap();
         if (reference != null) {
             bitmapPaint.setAlpha(referenceAlpha);
             canvas.drawBitmap(reference, 0, 0, bitmapPaint);

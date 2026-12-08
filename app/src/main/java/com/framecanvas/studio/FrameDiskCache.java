@@ -5,22 +5,13 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
 import java.io.File;
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.zip.Deflater;
-import java.util.zip.DeflaterOutputStream;
-import java.util.zip.InflaterInputStream;
 
 /** Session-scoped lossless disk cache used so animation frames do not stay decoded in RAM. */
 public final class FrameDiskCache {
-    private static final int FAST_MAGIC = 0x46434631;
     private static final AtomicLong NEXT = new AtomicLong();
     private static File directory;
 
@@ -33,7 +24,7 @@ public final class FrameDiskCache {
     }
 
     public static File write(Bitmap bitmap) throws IOException {
-        File file = newFile(".png");
+        File file = newFile();
         try (FileOutputStream output = new FileOutputStream(file)) {
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) throw new IOException("帧缓存写入失败");
         } catch (Exception e) {
@@ -44,35 +35,9 @@ public final class FrameDiskCache {
         return file;
     }
 
-    /** Fast, lossless session cache for decoded video frames. */
-    public static File writeFast(Bitmap bitmap) throws IOException {
-        File file = newFile(".fcf");
-        Bitmap prepared=bitmap.getConfig()==Bitmap.Config.ARGB_8888?bitmap:bitmap.copy(Bitmap.Config.ARGB_8888,false);
-        if(prepared==null){file.delete();throw new IOException("视频帧像素格式无法转换");}
-        ByteBuffer pixels = ByteBuffer.allocate(prepared.getByteCount());
-        prepared.copyPixelsToBuffer(pixels);
-        int byteCount = pixels.position();
-        Deflater deflater = new Deflater(Deflater.BEST_SPEED);
-        try (DataOutputStream output = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(file), 64 * 1024))) {
-            output.writeInt(FAST_MAGIC);
-            output.writeInt(prepared.getWidth());
-            output.writeInt(prepared.getHeight());
-            output.writeInt(byteCount);
-            try (DeflaterOutputStream compressed = new DeflaterOutputStream(output, deflater, 64 * 1024)) {
-                compressed.write(pixels.array(), 0, byteCount);
-                compressed.finish();
-            }
-        } catch (Exception e) {
-            file.delete();
-            if (e instanceof IOException) throw (IOException) e;
-            throw new IOException(e);
-        } finally { deflater.end();if(prepared!=bitmap&&!prepared.isRecycled())prepared.recycle(); }
-        return file;
-    }
-
     public static Bitmap read(File file, int width, int height) {
         if (file == null || !file.isFile()) return null;
-        Bitmap decoded = file.getName().endsWith(".fcf") ? readFast(file) : BitmapFactory.decodeFile(file.getAbsolutePath());
+        Bitmap decoded = BitmapFactory.decodeFile(file.getAbsolutePath());
         if (decoded == null) throw new IllegalStateException("帧缓存已损坏");
         Bitmap result = decoded;
         if (decoded.getWidth() != width || decoded.getHeight() != height || !decoded.isMutable()
@@ -85,28 +50,9 @@ public final class FrameDiskCache {
         return result;
     }
 
-    private static Bitmap readFast(File file) {
-        try (DataInputStream input = new DataInputStream(new BufferedInputStream(new FileInputStream(file), 64 * 1024))) {
-            if (input.readInt() != FAST_MAGIC) throw new IOException("快速帧缓存标记错误");
-            int width = input.readInt(), height = input.readInt(), byteCount = input.readInt();
-            long expected = (long) width * height * 4L;
-            if (width < 1 || height < 1 || expected > 64L * 1024L * 1024L || byteCount < expected || byteCount > expected + height * 64L)
-                throw new IOException("快速帧缓存尺寸错误");
-            byte[] pixels = new byte[byteCount];
-            try (InflaterInputStream inflated = new InflaterInputStream(input)) {
-                int offset = 0, count;
-                while (offset < byteCount && (count = inflated.read(pixels, offset, byteCount - offset)) > 0) offset += count;
-                if (offset != byteCount) throw new IOException("快速帧缓存不完整");
-            }
-            Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(pixels));
-            return bitmap;
-        } catch (Exception e) { throw new IllegalStateException("快速帧缓存已损坏", e); }
-    }
-
     public static File copy(File source) {
         if (source == null || !source.isFile()) return null;
-        File target = newFile(source.getName().endsWith(".fcf") ? ".fcf" : ".png");
+        File target = newFile();
         try (FileInputStream input = new FileInputStream(source); FileOutputStream output = new FileOutputStream(target)) {
             byte[] buffer = new byte[64 * 1024];
             int count;
@@ -127,8 +73,8 @@ public final class FrameDiskCache {
         return file;
     }
 
-    private static synchronized File newFile(String extension) {
+    private static synchronized File newFile() {
         if (directory == null) throw new IllegalStateException("帧缓存尚未初始化");
-        return new File(directory, "frame_" + NEXT.incrementAndGet() + extension);
+        return new File(directory, "frame_" + NEXT.incrementAndGet() + ".png");
     }
 }
