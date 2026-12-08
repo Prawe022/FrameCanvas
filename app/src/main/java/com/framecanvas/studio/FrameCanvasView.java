@@ -272,9 +272,7 @@ public final class FrameCanvasView extends View {
 
     public void deleteCurrentFrame() {
         if (frames.size() == 1) {
-            current.checkpoint();
-            current.currentLayer().editBitmap().eraseColor(Color.TRANSPARENT);
-            current.invalidatePreview();
+            current.clearAllContentWithoutAllocation();
         } else {
             AnimationFrame removed = frames.remove(currentIndex);
             current = null;

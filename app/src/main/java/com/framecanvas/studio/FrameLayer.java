@@ -81,5 +81,12 @@ public final class FrameLayer {
         bitmap = null;
         FrameDiskCache.delete(cacheFile);
         cacheFile = null;
+        dirty = false;
+    }
+
+    public synchronized boolean clearWithoutAllocation() {
+        boolean hadPixels = bitmap != null || (cacheFile != null && cacheFile.isFile());
+        recycle();
+        return hadPixels;
     }
 }

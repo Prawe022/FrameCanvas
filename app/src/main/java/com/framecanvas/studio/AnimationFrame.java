@@ -109,8 +109,19 @@ public final class AnimationFrame {
     }
     public void duplicateLayer() { if (layers.size() < 32) { layers.add(selectedLayer + 1, currentLayer().duplicate()); selectedLayer++; clearHistory(); } }
     public void deleteLayer() {
-        if (layers.size() == 1) { checkpoint(); currentLayer().editBitmap().eraseColor(Color.TRANSPARENT); return; }
+        if (layers.size() == 1) { clearLayerWithoutAllocation(0); return; }
         layers.remove(selectedLayer).recycle(); selectedLayer = Math.min(selectedLayer, layers.size() - 1); clearHistory();
+    }
+    public synchronized boolean clearLayerWithoutAllocation(int index) {
+        if (index < 0 || index >= layers.size()) return false;
+        boolean changed = layers.get(index).clearWithoutAllocation();
+        if (changed) { clearHistory(); invalidatePreview(); }
+        return changed;
+    }
+    public synchronized void clearAllContentWithoutAllocation() {
+        setReference(null, false);
+        for (FrameLayer layer : layers) layer.clearWithoutAllocation();
+        clearHistory(); invalidatePreview();
     }
     public void moveLayer(int direction) {
         int target = selectedLayer + direction; if (target < 0 || target >= layers.size()) return;
