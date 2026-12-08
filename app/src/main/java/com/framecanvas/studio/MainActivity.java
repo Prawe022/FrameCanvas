@@ -140,6 +140,9 @@ public final class MainActivity extends Activity {
     private LinearLayout progressPanel;
     private ProgressBar importProgress;
     private TextView importProgressLabel;
+    private Button busyCancelButton;
+    private volatile boolean operationCancelled;
+    private volatile Thread cancellableOperationThread;
     private int fps = 12;
     private int textColor = Color.rgb(35,35,42), textStyle;
     private float textSize = 64f, textAngle, textOpacity = 1f, textLetterSpacing, textLineSpacing = 1.2f;
@@ -152,7 +155,7 @@ public final class MainActivity extends Activity {
     private final Handler playbackHandler = new Handler(Looper.getMainLooper());
     private final Handler holdFrameHandler=new Handler(Looper.getMainLooper());
     private int holdFrameDirection;
-    private final Runnable holdFrameStep=new Runnable(){@Override public void run(){if(holdFrameDirection==0)return;int target=canvasView.currentIndex()+holdFrameDirection;if(target<0||target>=canvasView.frames().size()){holdFrameDirection=0;return;}selectFrame(target);keepCurrentFrameVisible(false);holdFrameHandler.postDelayed(this,Math.max(35,canvasView.currentFrame().durationMs));}};
+    private final Runnable holdFrameStep=new Runnable(){@Override public void run(){if(holdFrameDirection==0)return;int target=canvasView.currentIndex()+holdFrameDirection;if(target<0||target>=canvasView.frames().size()){holdFrameDirection=0;return;}selectFrame(target);keepCurrentFrameVisible(false);holdFrameHandler.postDelayed(this,Math.max(180,canvasView.currentFrame().durationMs));}};
     private final Handler autosaveHandler = new Handler(Looper.getMainLooper());
     private final Handler thumbnailHandler = new Handler(Looper.getMainLooper());
     private final Runnable thumbnailRunnable = this::refreshCurrentThumbnail;
@@ -200,7 +203,7 @@ public final class MainActivity extends Activity {
         crashLogFile=new File(getFilesDir(),"last_crash.txt");
         Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
-            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.12");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
+            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.13");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
             if(previous!=null)previous.uncaughtException(thread,error);
         });
     }
@@ -270,6 +273,7 @@ public final class MainActivity extends Activity {
                 }
             }
             @Override public void onTextRequested(float x, float y) { if(canvasView.hasActiveText()){canvasView.finishActiveText();resetTextDefaults();showTextPanel();}showTextInsertDialog(x, y); }
+            @Override public void onUserMessage(String message) { toast(message); }
         });
         workspace.addView(buildToolRail(), new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.MATCH_PARENT));
         workspace.addView(canvasView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
@@ -293,7 +297,7 @@ public final class MainActivity extends Activity {
         noticeParams.bottomMargin=dp(178);appShell.addView(statusBanner,noticeParams);
 
         busyOverlay=new FrameLayout(this);busyOverlay.setBackgroundColor(Color.argb(112,7,9,13));busyOverlay.setClickable(true);busyOverlay.setFocusable(true);busyOverlay.setVisibility(View.GONE);
-        LinearLayout busyCard=new LinearLayout(this);busyCard.setGravity(Gravity.CENTER_VERTICAL);busyCard.setPadding(dp(18),0,dp(18),0);busyCard.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_2,StudioDesign.RADIUS_PANEL,StudioDesign.BORDER_STRONG,1));ProgressBar busySpinner=new ProgressBar(this);busySpinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(StudioDesign.ACCENT));busyCard.addView(busySpinner,new LinearLayout.LayoutParams(dp(24),dp(24)));busyOverlayText=text("正在处理…",13,TEXT);LinearLayout.LayoutParams busyTextParams=new LinearLayout.LayoutParams(0,dp(44),1f);busyTextParams.setMargins(dp(12),0,0,0);busyCard.addView(busyOverlayText,busyTextParams);FrameLayout.LayoutParams busyCardParams=new FrameLayout.LayoutParams(dp(340),dp(64),Gravity.CENTER);busyOverlay.addView(busyCard,busyCardParams);appShell.addView(busyOverlay,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout busyCard=new LinearLayout(this);busyCard.setGravity(Gravity.CENTER_VERTICAL);busyCard.setPadding(dp(18),0,dp(12),0);busyCard.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_2,StudioDesign.RADIUS_PANEL,StudioDesign.BORDER_STRONG,1));ProgressBar busySpinner=new ProgressBar(this);busySpinner.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(StudioDesign.ACCENT));busyCard.addView(busySpinner,new LinearLayout.LayoutParams(dp(24),dp(24)));busyOverlayText=text("正在处理…",13,TEXT);LinearLayout.LayoutParams busyTextParams=new LinearLayout.LayoutParams(0,dp(44),1f);busyTextParams.setMargins(dp(12),0,dp(8),0);busyCard.addView(busyOverlayText,busyTextParams);busyCancelButton=miniButton("中断");StudioDesign.styleButton(busyCancelButton,StudioDesign.ButtonKind.DANGER,false);busyCancelButton.setVisibility(View.GONE);busyCancelButton.setOnClickListener(v->cancelCurrentOperation());busyCard.addView(busyCancelButton,new LinearLayout.LayoutParams(dp(72),dp(40)));FrameLayout.LayoutParams busyCardParams=new FrameLayout.LayoutParams(dp(420),dp(64),Gravity.CENTER);busyOverlay.addView(busyCard,busyCardParams);appShell.addView(busyOverlay,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private void toggleInspector() {
@@ -351,7 +355,7 @@ public final class MainActivity extends Activity {
         commands.addView(file);
         Button save=toolbarButton("保存",StudioIconDrawable.Icon.SAVE,StudioDesign.ButtonKind.PRIMARY);save.setOnClickListener(v->saveManagedProjectCommand());commands.addView(save);
         commands.addView(toolbarDivider());
-        addTopCommand(commands, "复制下帧",StudioIconDrawable.Icon.COPY, v -> copyDrawingToNext());
+        addTopCommand(commands, "清空画面",StudioIconDrawable.Icon.DELETE, v -> clearCurrentFrameDrawing());
         addTopCommand(commands, "复制画面",StudioIconDrawable.Icon.COPY, v -> copyFrameToClipboard());
         addTopCommand(commands, "粘贴画面",StudioIconDrawable.Icon.IMPORT, v -> pasteFrameAfterCurrent());
         addTopCommand(commands, "最后绘制",StudioIconDrawable.Icon.LAST, v -> {
@@ -813,6 +817,8 @@ public final class MainActivity extends Activity {
         layerLockButton=addLayerAction(actions,"锁定",StudioIconDrawable.Icon.LOCK,StudioDesign.ButtonKind.TERTIARY,v -> { recordGlobalChange(); canvasView.toggleLayerLocked(); refreshLayers(); scheduleAutosave(); });
         addLayerAction(actions,"合并向下",StudioIconDrawable.Icon.LAYERS,StudioDesign.ButtonKind.TERTIARY,v->{if(canvasView.mergeLayerDown()){selectedTrackIndex=canvasView.currentFrame().selectedLayer;refreshLayers();refreshCurrentThumbnail();scheduleAutosave();}else toast("底部图层无法继续向下合并");});
         addLayerAction(actions,"复制到帧",StudioIconDrawable.Icon.COPY,StudioDesign.ButtonKind.TERTIARY,v->showCopyLayerToFrameDialog());
+        addLayerAction(actions,"复制到上帧",StudioIconDrawable.Icon.LEFT,StudioDesign.ButtonKind.TERTIARY,v->copyLayerToAdjacent(-1));
+        addLayerAction(actions,"复制到下帧",StudioIconDrawable.Icon.RIGHT,StudioDesign.ButtonKind.TERTIARY,v->copyLayerToAdjacent(1));
         LinearLayout.LayoutParams actionParams=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);actionParams.setMargins(0,dp(12),0,dp(12));panel.addView(actions,actionParams);
         layerOpacityLabel = text("图层透明度 100%", 12, MUTED);
         panel.addView(layerOpacityLabel);
@@ -904,13 +910,13 @@ public final class MainActivity extends Activity {
         actions.setColumnCount(4);
         addTimelineAction(actions,"空白帧",StudioIconDrawable.Icon.PLUS,StudioDesign.ButtonKind.SECONDARY,v -> { recordGlobalChange(); canvasView.addBlankFrame(defaultDuration()); loopEnd++; refreshTimeline(); scheduleAutosave(); });
         addTimelineAction(actions,"复制下帧",StudioIconDrawable.Icon.COPY,StudioDesign.ButtonKind.TERTIARY,v -> copyDrawingToNext());
-        addTimelineAction(actions,"删除帧",StudioIconDrawable.Icon.DELETE,StudioDesign.ButtonKind.DANGER,v -> { thumbnailGeneration++; deleteCurrentTrackFrame(); });
+        addTimelineAction(actions,"复制上帧",StudioIconDrawable.Icon.COPY,StudioDesign.ButtonKind.TERTIARY,v->copyDrawingToPrevious());
         addTimelineAction(actions,"帧时长",StudioIconDrawable.Icon.DURATION,StudioDesign.ButtonKind.TERTIARY,v -> showDurationDialog());
         previousFrameButton=addTimelineAction(actions,"上一帧",StudioIconDrawable.Icon.LEFT,StudioDesign.ButtonKind.TERTIARY,v -> moveFrameAndShow(-1));
         nextFrameButton=addTimelineAction(actions,"下一帧",StudioIconDrawable.Icon.RIGHT,StudioDesign.ButtonKind.TERTIARY,v -> moveFrameAndShow(1));
         bindHoldFramePlayback(previousFrameButton,-1);bindHoldFramePlayback(nextFrameButton,1);
         addTimelineAction(actions,"定位当前帧",StudioIconDrawable.Icon.LAST,StudioDesign.ButtonKind.TERTIARY,v->keepCurrentFrameVisible(false));
-        addTimelineAction(actions,"复制上帧",StudioIconDrawable.Icon.COPY,StudioDesign.ButtonKind.TERTIARY,v->copyDrawingToPrevious());
+        addTimelineAction(actions,"删除帧",StudioIconDrawable.Icon.DELETE,StudioDesign.ButtonKind.DANGER,v -> { thumbnailGeneration++; deleteCurrentTrackFrame(); });
         addTimelineAction(actions,"循环起点",StudioIconDrawable.Icon.LOOP_START,StudioDesign.ButtonKind.TERTIARY,v -> { loopStart = canvasView.currentIndex(); if (loopEnd < loopStart) loopEnd = loopStart; updateTimelineSelection(); scheduleAutosave(); });
         addTimelineAction(actions,"循环终点",StudioIconDrawable.Icon.LOOP_END,StudioDesign.ButtonKind.TERTIARY,v -> { loopEnd = canvasView.currentIndex(); if (loopStart > loopEnd) loopStart = loopEnd; updateTimelineSelection(); scheduleAutosave(); });
         addTimelineAction(actions,"全区循环",StudioIconDrawable.Icon.LOOP_ALL,StudioDesign.ButtonKind.TERTIARY,v -> { loopStart = 0; loopEnd = canvasView.frames().size() - 1; updateTimelineSelection(); scheduleAutosave(); });
@@ -1007,9 +1013,11 @@ public final class MainActivity extends Activity {
         refreshTimeline(); keepCurrentFrameVisible(false); scheduleAutosave(); toast("已复制当前绘画到下一帧");
     }
     private void copyDrawingToPrevious(){if(!canvasView.copyDrawingToPreviousFrame()){toast("当前已经是第一帧");return;}refreshTimeline();keepCurrentFrameVisible(false);scheduleAutosave();toast("已复制当前画面到上一帧");}
+    private void clearCurrentFrameDrawing(){canvasView.clearCurrentFrameDrawing();refreshLayers();refreshCurrentThumbnail();scheduleAutosave();updateHistoryButtons();toast("当前画面已清空，可使用撤销恢复");}
     private void bindHoldFramePlayback(Button button,int direction){button.setOnLongClickListener(v->{holdFrameDirection=direction;holdFrameHandler.removeCallbacks(holdFrameStep);holdFrameHandler.post(holdFrameStep);return true;});button.setOnTouchListener((v,e)->{if((e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL)&&holdFrameDirection!=0){holdFrameDirection=0;holdFrameHandler.removeCallbacks(holdFrameStep);return true;}return false;});}
 
     private void showCopyLayerToFrameDialog(){int count=canvasView.frames().size();String[] names=new String[count];for(int i=0;i<count;i++)names[i]="第 "+(i+1)+" 帧"+(i==canvasView.currentIndex()?"（当前）":"");new AlertDialog.Builder(this).setTitle("复制当前图层到").setItems(names,(d,which)->{if(canvasView.copyCurrentLayerToFrame(which)){selectedTrackIndex=canvasView.frames().get(which).selectedLayer;selectFrame(which);refreshTimeline();refreshLayers();scheduleAutosave();toast("图层已复制");}else toast("目标帧图层已满");}).setNegativeButton("取消",null).show();}
+    private void copyLayerToAdjacent(int direction){int target=canvasView.currentIndex()+direction;if(target<0||target>=canvasView.frames().size()){toast(direction<0?"当前已经是第一帧":"当前已经是最后一帧");return;}if(canvasView.copyCurrentLayerToAdjacentFrame(direction)){selectedTrackIndex=canvasView.frames().get(target).layers.size()-1;selectFrame(target);refreshTimeline();refreshLayers();scheduleAutosave();toast("图层已复制到"+(direction<0?"上一帧":"下一帧")+"最上层");}else toast("目标帧图层已满");}
 
     private void copyFrameToClipboard() {
         if (!canvasView.copyCurrentFrameToClipboard()) { toast("复制画面失败"); return; }
@@ -1443,7 +1451,7 @@ public final class MainActivity extends Activity {
 
     private void saveManagedProjectCommand(){if(currentManagedProject!=null){saveManagedProject(currentManagedProject,true);return;}EditText input=new EditText(this);input.setHint("项目名称");StudioDesign.styleInput(input);new AlertDialog.Builder(this).setTitle("保存项目").setView(input).setNegativeButton("取消",null).setPositiveButton("保存",(d,w)->{String name=input.getText().toString().trim();if(name.isEmpty()){toast("请输入项目名称");return;}File file=managedProjectFile(name);if(file.exists()){toast("项目名称已经存在");return;}currentProjectName=name;currentManagedProject=file;saveManagedProject(file,true);}).show();}
 
-    private void saveManagedProject(File file,boolean notify){setBusy(true,"正在保存项目…");showImportProgress("正在准备保存项目…",2);List<AnimationFrame> copy=ProjectIO.snapshot(canvasView.frames());updateImportProgress("正在准备保存项目",8);int saveFps=fps,saveStart=loopStart,saveEnd=loopEnd;new Thread(()->{File temporary=new File(file.getParentFile(),file.getName()+".tmp");try(OutputStream output=new FileOutputStream(temporary)){writeManagedPreview(file,copy.get(0));ProjectIO.save(output,copy,saveFps,saveStart,saveEnd,p->updateImportProgress("正在保存项目",p));if(file.exists()&&!file.delete())throw new IllegalStateException("无法覆盖项目");if(!temporary.renameTo(file))throw new IllegalStateException("无法完成保存");runOnUiThread(()->{hideImportProgress();setBusy(false,null);if(notify)toast("项目“"+currentProjectName+"”已保存");});}catch(Exception e){runOnUiThread(()->failBusy("项目保存失败："+safeMessage(e)));}finally{if(temporary.exists())temporary.delete();ProjectIO.recycle(copy);}},"managed-project-save").start();}
+    private void saveManagedProject(File file,boolean notify){beginCancellableOperation("正在保存项目…");showImportProgress("正在准备保存项目…",2);List<AnimationFrame> copy=ProjectIO.snapshot(canvasView.frames());updateImportProgress("正在准备保存项目",8);int saveFps=fps,saveStart=loopStart,saveEnd=loopEnd;Thread worker=new Thread(()->{File temporary=new File(file.getParentFile(),file.getName()+".tmp");try(OutputStream output=new FileOutputStream(temporary)){throwIfOperationCancelled();writeManagedPreview(file,copy.get(0));throwIfOperationCancelled();ProjectIO.save(output,copy,saveFps,saveStart,saveEnd,p->{throwIfOperationCancelled();updateImportProgress("正在保存项目",p);});throwIfOperationCancelled();if(file.exists()&&!file.delete())throw new IllegalStateException("无法覆盖项目");if(!temporary.renameTo(file))throw new IllegalStateException("无法完成保存");runOnUiThread(()->finishCancellableOperation(false,notify?"项目“"+currentProjectName+"”已保存":"保存完成"));}catch(java.util.concurrent.CancellationException e){runOnUiThread(()->finishCancellableOperation(true,""));}catch(Exception e){runOnUiThread(()->failBusy("项目保存失败："+safeMessage(e)));}finally{if(temporary.exists())temporary.delete();ProjectIO.recycle(copy);}},"managed-project-save");cancellableOperationThread=worker;worker.start();}
 
     private void writeManagedPreview(File project,AnimationFrame frame)throws Exception{Bitmap composite=frame.composite(StudioDesign.SURFACE_2);Bitmap cover=scaleProjectCover(composite);composite.recycle();try(OutputStream output=new FileOutputStream(managedPreviewFile(project))){if(!cover.compress(Bitmap.CompressFormat.PNG,100,output))throw new IllegalStateException("无法保存项目封面");}finally{cover.recycle();}}
 
@@ -1731,19 +1739,20 @@ public final class MainActivity extends Activity {
     }
 
     private void saveProject(Uri uri) {
-        setBusy(true, "正在保存分层工程…");
+        beginCancellableOperation("正在保存分层工程…");
         showImportProgress("正在准备保存项目…", 2);
         List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
         updateImportProgress("正在准备保存项目", 8);
         int saveFps = fps, saveStart = loopStart, saveEnd = loopEnd;
-        new Thread(() -> {
+        Thread worker=new Thread(() -> {
             try (OutputStream output = getContentResolver().openOutputStream(uri)) {
                 if (output == null) throw new IllegalStateException("无法创建工程文件");
-                ProjectIO.save(output, copy, saveFps, saveStart, saveEnd, p -> updateImportProgress("正在保存项目", p));
-                runOnUiThread(() -> { hideImportProgress(); setBusy(false, null); toast("分层工程已保存"); });
+                ProjectIO.save(output, copy, saveFps, saveStart, saveEnd, p -> {throwIfOperationCancelled();updateImportProgress("正在保存项目", p);});throwIfOperationCancelled();
+                runOnUiThread(() -> finishCancellableOperation(false,"分层工程已保存"));
+            } catch (java.util.concurrent.CancellationException e) { runOnUiThread(() -> finishCancellableOperation(true,""));
             } catch (Exception e) { runOnUiThread(() -> failBusy("保存失败：" + safeMessage(e))); }
             finally { ProjectIO.recycle(copy); }
-        }, "project-save").start();
+        }, "project-save");cancellableOperationThread=worker;worker.start();
     }
 
     private void loadProject(Uri uri) {
@@ -1763,40 +1772,43 @@ public final class MainActivity extends Activity {
     }
 
     private void exportGif(Uri uri) {
-        setBusy(true, "正在合成 GIF…");
+        beginCancellableOperation("正在合成 GIF…");
         showImportProgress("正在准备导出 GIF…", 2);
         List<AnimationFrame> copy = ProjectIO.snapshot(canvasView.frames());
-        new Thread(() -> {
+        Thread worker=new Thread(() -> {
             try (OutputStream output = getContentResolver().openOutputStream(uri)) {
                 if (output == null) throw new IllegalStateException("无法创建 GIF 文件");
                 try (GifEncoder encoder = new GifEncoder(output, copy.get(0).width(), copy.get(0).height(), fps)) {
                     for (int i = 0; i < copy.size(); i++) {
+                        throwIfOperationCancelled();
                         AnimationFrame frame = copy.get(i);
                         Bitmap composite = frame.composite(Color.WHITE);
                         encoder.writeFrame(composite, frame.durationMs); composite.recycle(); frame.cacheAndRelease();
                         updateImportProgress("正在导出 GIF", 5 + (i + 1) * 93 / copy.size());
                     }
                 }
-                runOnUiThread(() -> { hideImportProgress(); setBusy(false, null); toast("GIF 已保存"); });
+                throwIfOperationCancelled();runOnUiThread(() -> finishCancellableOperation(false,"GIF 已保存"));
+            } catch (java.util.concurrent.CancellationException e) { runOnUiThread(() -> finishCancellableOperation(true,""));
             } catch (Exception e) { runOnUiThread(() -> failBusy("GIF 导出失败：" + safeMessage(e))); }
             finally { ProjectIO.recycle(copy); }
-        }, "gif-export").start();
+        }, "gif-export");cancellableOperationThread=worker;worker.start();
     }
 
     private void exportMp4(Uri uri) {
-        setBusy(true, "正在编码 MP4…");
+        beginCancellableOperation("正在编码 MP4…");
         showImportProgress("正在启动硬件编码器…", 2);
         List<AnimationFrame> exportFrames = new ArrayList<>(canvasView.frames());
         int exportFps = fps;
-        new Thread(() -> {
+        Thread worker=new Thread(() -> {
             try (ParcelFileDescriptor file = getContentResolver().openFileDescriptor(uri, "rw")) {
                 if (file == null) throw new IllegalStateException("无法创建 MP4 文件");
                 Mp4Encoder.encode(file.getFileDescriptor(), exportFrames, exportFps,
-                        p -> updateImportProgress("正在高速导出 MP4", p));
-                runOnUiThread(() -> { hideImportProgress(); setBusy(false, null); toast("MP4 已保存"); });
+                        p -> {throwIfOperationCancelled();updateImportProgress("正在高速导出 MP4", p);});throwIfOperationCancelled();
+                runOnUiThread(() -> finishCancellableOperation(false,"MP4 已保存"));
+            } catch (java.util.concurrent.CancellationException e) { runOnUiThread(() -> finishCancellableOperation(true,""));
             } catch (Exception e) { runOnUiThread(() -> failBusy("MP4 导出失败：" + safeMessage(e))); }
             finally { runOnUiThread(canvasView::invalidate); }
-        }, "mp4-export").start();
+        }, "mp4-export");cancellableOperationThread=worker;worker.start();
     }
 
     private void scheduleAutosave() {
@@ -1833,7 +1845,11 @@ public final class MainActivity extends Activity {
     }
 
     private void setBusy(boolean busy,String message){canvasView.setEnabled(!busy);if(busyOverlay!=null){busyOverlay.animate().cancel();if(busy){if(message!=null&&busyOverlayText!=null)busyOverlayText.setText(message);busyOverlay.setAlpha(0f);busyOverlay.setVisibility(View.VISIBLE);busyOverlay.bringToFront();busyOverlay.animate().alpha(1f).setInterpolator(StudioDesign.EASE_OUT).setDuration(StudioDesign.ANIMATION_FAST).start();}else if(busyOverlay.getVisibility()==View.VISIBLE)busyOverlay.animate().alpha(0f).setInterpolator(StudioDesign.EASE_OUT).setDuration(StudioDesign.ANIMATION_FAST).withEndAction(()->busyOverlay.setVisibility(View.GONE)).start();}if(message!=null)toast(message);}
-    private void failBusy(String message) { hideImportProgress(); setBusy(false, null); toast(message); }
+    private void beginCancellableOperation(String message){operationCancelled=false;setBusy(true,message);if(busyCancelButton!=null)busyCancelButton.setVisibility(View.VISIBLE);}
+    private void cancelCurrentOperation(){operationCancelled=true;Thread thread=cancellableOperationThread;if(thread!=null)thread.interrupt();if(busyCancelButton!=null)busyCancelButton.setEnabled(false);if(busyOverlayText!=null)busyOverlayText.setText("正在中断…");}
+    private void throwIfOperationCancelled(){if(operationCancelled||Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException("操作已中断");}
+    private void finishCancellableOperation(boolean cancelled,String success){cancellableOperationThread=null;hideImportProgress();setBusy(false,null);if(busyCancelButton!=null){busyCancelButton.setVisibility(View.GONE);busyCancelButton.setEnabled(true);}toast(cancelled?"操作已中断":success);}
+    private void failBusy(String message) { cancellableOperationThread=null;hideImportProgress(); setBusy(false, null);if(busyCancelButton!=null){busyCancelButton.setVisibility(View.GONE);busyCancelButton.setEnabled(true);}toast(message); }
 
     private void showColorDialog() {
         int current = canvasView.brush().color;

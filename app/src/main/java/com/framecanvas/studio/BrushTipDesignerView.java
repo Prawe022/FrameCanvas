@@ -15,12 +15,13 @@ import java.util.ArrayDeque;
 /** 256px transparent stamp designer mirroring the reference Kivy workflow. */
 public final class BrushTipDesignerView extends View {
     public enum Mode { DRAW, ERASER, CIRCLE, SQUARE, TRIANGLE, STAR, CURRENT_BRUSH }
-    private static final int W=512,H=320;
+    private static final int W=512,H=512;
     private final Bitmap image=Bitmap.createBitmap(W,H,Bitmap.Config.ARGB_8888);
     private final Canvas target=new Canvas(image);private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);
     private final StampBrushEngine existingEngine=new StampBrushEngine();private BrushSettings existingBrush;
     private final ArrayDeque<Bitmap> undo=new ArrayDeque<>();private Mode mode=Mode.DRAW;private float drawSize=16f,shapeSize=92f,lastX,lastY;private int color=Color.rgb(20,20,20),opacity=255;private boolean filled=true,drawing;
     public BrushTipDesignerView(Context c){super(c);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
+    @Override protected void onMeasure(int widthSpec,int heightSpec){int side=Math.min(MeasureSpec.getSize(widthSpec),MeasureSpec.getSize(heightSpec));setMeasuredDimension(side,side);}
     public void setMode(Mode v){mode=v;}public void setDrawSize(float v){drawSize=v;}public void setShapeSize(float v){shapeSize=v;}public void setOpacity(float v){opacity=Math.max(1,Math.min(255,Math.round(v*255)));}public void setDesignColor(int v){color=v;}public boolean toggleFilled(){return filled=!filled;}
     public Bitmap tipBitmap(){return image.copy(Bitmap.Config.ARGB_8888,true);}
     public void setExistingBrush(BrushSettings brush){existingBrush=brush.copyValues();existingEngine.prepare(existingBrush);}
