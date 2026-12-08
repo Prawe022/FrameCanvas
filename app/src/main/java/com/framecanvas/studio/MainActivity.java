@@ -23,8 +23,10 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.provider.MediaStore;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.widget.Button;
 import android.widget.EditText;
@@ -603,9 +605,12 @@ public final class MainActivity extends Activity {
         Button brushChooser = panelButton("选择画笔：" + canvasView.brush().presetName + " ▼");
         ListView brushList = new ListView(this); brushList.setAdapter(presetAdapter);
         brushList.setDividerHeight(dp(1)); brushList.setVerticalScrollBarEnabled(true);
+        brushList.setScrollbarFadingEnabled(false); brushList.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);
+        brushList.setSmoothScrollbarEnabled(true); brushList.setFastScrollEnabled(true);
+        brushList.setOnTouchListener((v,event)->{ViewParent parent=v.getParent();if(parent!=null)parent.requestDisallowInterceptTouchEvent(event.getActionMasked()!=MotionEvent.ACTION_UP&&event.getActionMasked()!=MotionEvent.ACTION_CANCEL);return false;});
         brushList.setVisibility(View.GONE);
         panel.addView(brushChooser, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
-        panel.addView(brushList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(176)));
+        panel.addView(brushList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)));
         brushChooser.setOnClickListener(v -> { boolean open=brushList.getVisibility()!=View.VISIBLE; brushList.setVisibility(open?View.VISIBLE:View.GONE); brushChooser.setText((open?"收起画笔：":"选择画笔：")+canvasView.brush().presetName+(open?" ▲":" ▼")); if(open)brushList.setSelection(presetAdapter.positionForSourceIndex(canvasView.selectedBrushIndex())); });
         brushList.setOnItemClickListener((parent, view, position, id) -> {
             if (canvasView.brush().type == BrushSettings.Type.ERASER) return;
