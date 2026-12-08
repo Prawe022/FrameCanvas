@@ -210,7 +210,7 @@ public final class FrameCanvasView extends View {
     public SelectionType selectionType(){return selectionType;}
     public void setTransformMode(TransformMode mode) {
         if (mode == transformMode) return;
-        if (selectionMesh != null) selection.set(selectionMeshLocalBounds());
+        normalizeSelectionForModeSwitch();
         transformMode = mode;
         selectionMesh = null;
         recycleSelectionMeshCache();
@@ -758,7 +758,20 @@ public final class FrameCanvasView extends View {
 
     public boolean copySelection(){if(selection.isEmpty())return false;current.checkpoint();Bitmap source=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true);Canvas c=new Canvas(current.currentLayer().editBitmap());c.save();c.translate(24,24);c.clipPath(selectionPath);c.drawBitmap(source,0,0,null);c.restore();source.recycle();selection.offset(24,24);Matrix m=new Matrix();m.setTranslate(24,24);selectionPath.transform(m);finishToolEdit();return true;}
     public boolean deleteSelectionPixels(){if(selection.isEmpty())return false;current.checkpoint();Canvas c=new Canvas(current.currentLayer().editBitmap());c.save();c.clipPath(selectionPath);c.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);c.restore();clearSelection();finishToolEdit();return true;}
-    public void resetSelectionTransform(){selectionAngle=0f;transformMode=TransformMode.STANDARD;invalidate();}
+    public void resetSelectionTransform(){normalizeSelectionForModeSwitch();transformMode=TransformMode.STANDARD;selectionMesh=null;recycleSelectionMeshCache();invalidate();}
+
+    private void normalizeSelectionForModeSwitch(){
+        if(selection.isEmpty())return;
+        RectF bounds=new RectF();selectionPath.computeBounds(bounds,true);
+        if(bounds.width()<1f||bounds.height()<1f)bounds.set(selection);
+        bounds.inset(-2f,-2f);
+        bounds.left=Math.max(0f,bounds.left);bounds.top=Math.max(0f,bounds.top);
+        bounds.right=Math.min(canvasWidth(),bounds.right);bounds.bottom=Math.min(canvasHeight(),bounds.bottom);
+        selection.set(bounds);
+        // selectionPath already contains the committed rotation/deformation in scene
+        // coordinates. Resetting the angle prevents the next mode from rotating it twice.
+        selectionAngle=0f;
+    }
 
     private Paint shapePaint(int alpha) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
@@ -800,7 +813,7 @@ public final class FrameCanvasView extends View {
     }
 
     private void applyScale(RectF targetRect) {
-        if(toolMode==ToolMode.SELECT&&selectionMeshSource!=null&&selectionMeshBase!=null&&transformMode!=TransformMode.DISTORT&&transformMode!=TransformMode.WARP){
+        if((toolMode==ToolMode.SELECT||toolMode==ToolMode.IMAGE)&&selectionMeshSource!=null&&selectionMeshBase!=null&&transformMode!=TransformMode.DISTORT&&transformMode!=TransformMode.WARP){
             Bitmap targetBitmap=current.currentLayer().editBitmap();targetBitmap.eraseColor(Color.TRANSPARENT);Canvas canvas=new Canvas(targetBitmap);canvas.drawBitmap(selectionMeshBase,0,0,null);
             float[] vertices={targetRect.left,targetRect.top,targetRect.right,targetRect.top,targetRect.left,targetRect.bottom,targetRect.right,targetRect.bottom};
             if(Math.abs(selectionAngle)>.001f){Matrix rotation=new Matrix();rotation.setRotate(selectionAngle,targetRect.centerX(),targetRect.centerY());rotation.mapPoints(vertices);}
@@ -830,7 +843,7 @@ public final class FrameCanvasView extends View {
         if(Math.abs(selectionAngle)>.001f){Matrix rotation=new Matrix();rotation.setRotate(selectionAngle,selection.centerX(),selection.centerY());rotation.mapPoints(sourceCorners);}
         float[] localCorners={0,0,width,0,width,height,0,height};
         Matrix sceneToLocal=new Matrix();sceneToLocal.setPolyToPoly(sourceCorners,0,localCorners,0,4);
-        Canvas sourceCanvas=new Canvas(selectionMeshSource);Paint filtered=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG|Paint.DITHER_FLAG);sourceCanvas.drawBitmap(moveOriginal,sceneToLocal,filtered);
+        Canvas sourceCanvas=new Canvas(selectionMeshSource);Paint filtered=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG|Paint.DITHER_FLAG);Path localClip=new Path(selectionPath);localClip.transform(sceneToLocal);sourceCanvas.save();sourceCanvas.clipPath(localClip);sourceCanvas.drawBitmap(moveOriginal,sceneToLocal,filtered);sourceCanvas.restore();
         selectionMeshBase=moveOriginal.copy(Bitmap.Config.ARGB_8888,true);Canvas base=new Canvas(selectionMeshBase);base.save();base.clipPath(selectionPath);base.drawColor(Color.TRANSPARENT,PorterDuff.Mode.CLEAR);base.restore();
         return true;
     }
