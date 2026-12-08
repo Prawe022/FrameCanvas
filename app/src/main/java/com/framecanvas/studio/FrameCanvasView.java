@@ -2,13 +2,10 @@ package com.framecanvas.studio;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
@@ -18,14 +15,18 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class FrameCanvasView extends View {
+    public enum ToolMode { BRUSH, EYEDROPPER }
+
     public interface Listener {
         void onStrokeFinished();
         void onFrameChanged();
+        void onColorSampled(int color, boolean finished);
     }
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
     private final Paint checkerPaint = new Paint();
+    private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final StampBrushEngine brushEngine = new StampBrushEngine();
     private final Matrix canvasToView = new Matrix();
     private final Matrix viewToCanvas = new Matrix();
     private final RectF destination = new RectF();
@@ -36,6 +37,7 @@ public final class FrameCanvasView extends View {
     private int currentIndex;
     private float lastX;
     private float lastY;
+    private float lastPressure = 1f;
     private boolean drawing;
     private boolean transforming;
     private boolean onionSkin = true;
@@ -56,6 +58,7 @@ public final class FrameCanvasView extends View {
     private float gestureStartOffsetX;
     private float gestureStartOffsetY;
     private Listener listener;
+    private ToolMode toolMode = ToolMode.BRUSH;
 
     public FrameCanvasView(Context context) { super(context); init(); }
     public FrameCanvasView(Context context, AttributeSet attrs) { super(context, attrs); init(); }
@@ -69,6 +72,8 @@ public final class FrameCanvasView extends View {
 
     public void setListener(Listener listener) { this.listener = listener; }
     public BrushSettings brush() { return brush; }
+    public void setToolMode(ToolMode mode) { toolMode = mode; }
+    public ToolMode toolMode() { return toolMode; }
     public List<AnimationFrame> frames() { return frames; }
     public AnimationFrame currentFrame() { return current; }
     public int currentIndex() { return currentIndex; }
@@ -175,11 +180,10 @@ public final class FrameCanvasView extends View {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         updateMatrices();
-        drawCheckerboard(canvas);
         canvas.save();
         canvas.concat(canvasToView);
+        drawCanvasBackdrop(canvas);
         canvas.clipRect(0, 0, canvasWidth(), canvasHeight());
-        canvas.drawColor(Color.WHITE);
         if (current.reference != null) {
             bitmapPaint.setAlpha(referenceAlpha);
             canvas.drawBitmap(current.reference, 0, 0, bitmapPaint);
@@ -188,6 +192,27 @@ public final class FrameCanvasView extends View {
         bitmapPaint.setAlpha(255);
         current.drawLayers(canvas, bitmapPaint);
         canvas.restore();
+    }
+
+    private void drawCanvasBackdrop(Canvas canvas) {
+        framePaint.setStyle(Paint.Style.FILL);
+        framePaint.setColor(Color.WHITE);
+        framePaint.setShadowLayer(22f / Math.max(0.25f, userScale), 0f, 8f / Math.max(0.25f, userScale), Color.argb(150, 0, 0, 0));
+        canvas.drawRect(0, 0, canvasWidth(), canvasHeight(), framePaint);
+        framePaint.clearShadowLayer();
+        int cell = 32;
+        checkerPaint.setStyle(Paint.Style.FILL);
+        for (int y = 0; y < canvasHeight(); y += cell) {
+            for (int x = 0; x < canvasWidth(); x += cell) {
+                checkerPaint.setColor((((x / cell) + (y / cell)) & 1) == 0
+                        ? Color.rgb(250, 250, 252) : Color.rgb(237, 238, 242));
+                canvas.drawRect(x, y, Math.min(x + cell, canvasWidth()), Math.min(y + cell, canvasHeight()), checkerPaint);
+            }
+        }
+        framePaint.setStyle(Paint.Style.STROKE);
+        framePaint.setStrokeWidth(2f / Math.max(0.25f, userScale));
+        framePaint.setColor(Color.argb(180, 255, 255, 255));
+        canvas.drawRect(0, 0, canvasWidth(), canvasHeight(), framePaint);
     }
 
     private void drawOnionFrames(Canvas canvas) {
@@ -219,22 +244,6 @@ public final class FrameCanvasView extends View {
         canvasToView.mapRect(destination);
     }
 
-    private void drawCheckerboard(Canvas canvas) {
-        int size = 20;
-        checkerPaint.setStyle(Paint.Style.FILL);
-        int left = Math.max(0, (int) destination.left);
-        int top = Math.max(0, (int) destination.top);
-        int right = Math.min(getWidth(), (int) destination.right + 1);
-        int bottom = Math.min(getHeight(), (int) destination.bottom + 1);
-        for (int y = top; y < bottom; y += size) {
-            for (int x = left; x < right; x += size) {
-                checkerPaint.setColor((((x - left) / size + (y - top) / size) & 1) == 0
-                        ? Color.rgb(238, 238, 241) : Color.rgb(218, 218, 223));
-                canvas.drawRect(x, y, Math.min(x + size, right), Math.min(y + size, bottom), checkerPaint);
-            }
-        }
-    }
-
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (!isEnabled()) return false;
         updateMatrices();
@@ -243,6 +252,7 @@ public final class FrameCanvasView extends View {
         if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2) {
             if (drawing) {
                 drawing = false;
+                brushEngine.cancel();
                 current.undo();
                 invalidate();
             }
@@ -267,33 +277,46 @@ public final class FrameCanvasView extends View {
 
         switch (action) {
             case MotionEvent.ACTION_DOWN:
+                if (toolMode == ToolMode.EYEDROPPER) {
+                    if (inside && listener != null) listener.onColorSampled(sampleColor((int) x, (int) y), false);
+                    return inside;
+                }
                 if (!inside || current.currentLayer().locked || !current.currentLayer().visible) return false;
                 current.checkpoint();
                 drawing = true;
                 lastX = x;
                 lastY = y;
-                configurePaint(event.getPressure(), event.getAxisValue(MotionEvent.AXIS_TILT));
-                drawSegment(x, y, x + 0.01f, y + 0.01f);
+                lastPressure = event.getPressure();
+                brushEngine.begin(new Canvas(current.currentLayer().bitmap), brush, x, y, event.getPressure());
                 invalidate();
                 return true;
             case MotionEvent.ACTION_MOVE:
+                if (toolMode == ToolMode.EYEDROPPER) {
+                    if (inside && listener != null) listener.onColorSampled(sampleColor((int) x, (int) y), false);
+                    return true;
+                }
                 if (!drawing) return false;
-                configurePaint(event.getPressure(), event.getAxisValue(MotionEvent.AXIS_TILT));
                 int history = event.getHistorySize();
                 for (int i = 0; i < history; i++) {
                     float[] old = {event.getHistoricalX(i), event.getHistoricalY(i)};
                     viewToCanvas.mapPoints(old);
-                    drawSegment(lastX, lastY, old[0], old[1]);
+                    brushEngine.move(old[0], old[1], event.getHistoricalPressure(i));
                     lastX = old[0];
                     lastY = old[1];
+                    lastPressure = event.getHistoricalPressure(i);
                 }
-                drawSegment(lastX, lastY, x, y);
+                brushEngine.move(x, y, event.getPressure());
                 lastX = x;
                 lastY = y;
+                lastPressure = event.getPressure();
                 invalidate();
                 return true;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                if (toolMode == ToolMode.EYEDROPPER) {
+                    if (inside && listener != null) listener.onColorSampled(sampleColor((int) x, (int) y), true);
+                    return true;
+                }
                 if (drawing) { finishStroke(true); return true; }
                 break;
         }
@@ -333,58 +356,29 @@ public final class FrameCanvasView extends View {
     }
 
     private void finishStroke(boolean notify) {
+        brushEngine.end(lastX, lastY, lastPressure);
         drawing = false;
         if (notify && listener != null) listener.onStrokeFinished();
         invalidate();
     }
 
-    private void configurePaint(float pressure, float tilt) {
-        strokePaint.reset();
-        strokePaint.setAntiAlias(true);
-        strokePaint.setDither(true);
-        strokePaint.setStyle(Paint.Style.STROKE);
-        strokePaint.setStrokeJoin(Paint.Join.ROUND);
-        strokePaint.setStrokeCap(Paint.Cap.ROUND);
-        strokePaint.setColor(brush.color);
-        float pressureFactor = pressure > 0.05f ? (0.35f + pressure * 0.9f) : 1f;
-        float tiltFactor = 1f + Math.max(0f, tilt) * (brush.type == BrushSettings.Type.PENCIL ? 0.8f : 0.25f);
-        float width = brush.size * pressureFactor * tiltFactor;
-        int alpha = Math.max(1, Math.min(255, Math.round(255 * brush.opacity * brush.flow)));
-        strokePaint.setAlpha(alpha);
-        strokePaint.setXfermode(null);
-        strokePaint.setMaskFilter(null);
-
-        switch (brush.type) {
-            case PENCIL:
-                strokePaint.setStrokeWidth(Math.max(1f, width * 0.58f));
-                strokePaint.setAlpha(Math.max(20, Math.round(alpha * 0.72f)));
-                strokePaint.setMaskFilter(new BlurMaskFilter(Math.max(0.3f, width * 0.035f), BlurMaskFilter.Blur.NORMAL));
-                break;
-            case MARKER:
-                strokePaint.setStrokeWidth(width * 1.45f);
-                strokePaint.setStrokeCap(Paint.Cap.SQUARE);
-                strokePaint.setAlpha(Math.max(18, Math.round(alpha * 0.55f)));
-                break;
-            case AIRBRUSH:
-                strokePaint.setStrokeWidth(width * 1.8f);
-                strokePaint.setAlpha(Math.max(4, Math.round(alpha * 0.28f)));
-                strokePaint.setMaskFilter(new BlurMaskFilter(Math.max(2f, width * (1.1f - brush.hardness)), BlurMaskFilter.Blur.NORMAL));
-                break;
-            case ERASER:
-                strokePaint.setStrokeWidth(width);
-                strokePaint.setAlpha(255);
-                strokePaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
-                break;
-            case PEN:
-            default:
-                strokePaint.setStrokeWidth(width);
-                float blur = width * (1f - brush.hardness) * 0.16f;
-                if (blur > 0.4f) strokePaint.setMaskFilter(new BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL));
-                break;
+    private int sampleColor(int x, int y) {
+        x = Math.max(0, Math.min(canvasWidth() - 1, x));
+        y = Math.max(0, Math.min(canvasHeight() - 1, y));
+        int result = Color.WHITE;
+        if (current.reference != null) result = blend(result, current.reference.getPixel(x, y), referenceAlpha);
+        for (FrameLayer layer : current.layers) {
+            if (layer.visible) result = blend(result, layer.bitmap.getPixel(x, y), layer.opacity);
         }
+        return Color.rgb(Color.red(result), Color.green(result), Color.blue(result));
     }
 
-    private void drawSegment(float x1, float y1, float x2, float y2) {
-        new Canvas(current.currentLayer().bitmap).drawLine(x1, y1, x2, y2, strokePaint);
+    private static int blend(int background, int foreground, int groupAlpha) {
+        float alpha = Color.alpha(foreground) / 255f * groupAlpha / 255f;
+        float inverse = 1f - alpha;
+        return Color.rgb(
+                Math.round(Color.red(foreground) * alpha + Color.red(background) * inverse),
+                Math.round(Color.green(foreground) * alpha + Color.green(background) * inverse),
+                Math.round(Color.blue(foreground) * alpha + Color.blue(background) * inverse));
     }
 }
