@@ -33,6 +33,7 @@ import android.widget.GridLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -117,6 +118,8 @@ public final class MainActivity extends Activity {
     private boolean updatingLayerControls;
     private final Handler playbackHandler = new Handler(Looper.getMainLooper());
     private final Handler autosaveHandler = new Handler(Looper.getMainLooper());
+    private final Handler thumbnailHandler = new Handler(Looper.getMainLooper());
+    private final Runnable thumbnailRunnable = this::refreshCurrentThumbnail;
     private File autosaveFile;
     private File currentManagedProject;
     private String currentProjectName;
@@ -183,7 +186,8 @@ public final class MainActivity extends Activity {
         canvasView.setListener(new FrameCanvasView.Listener() {
             @Override public void onStrokeFinished() {
                 if (canvasView.brush().type != BrushSettings.Type.ERASER) recordColor(canvasView.brush().color);
-                refreshCurrentThumbnail();
+                thumbnailHandler.removeCallbacks(thumbnailRunnable);
+                thumbnailHandler.postDelayed(thumbnailRunnable, 120);
                 scheduleAutosave();
             }
             @Override public void onFrameChanged() {
@@ -595,21 +599,20 @@ public final class MainActivity extends Activity {
         brushPresetLabel.setTypeface(brushPresetLabel.getTypeface(), 1);
         panel.addView(brushPresetLabel);
         panel.addView(text("笔刷库（内置 CC0 开源笔刷）", 12, MUTED));
-        Spinner spinner = new Spinner(this);
-        spinner.setDropDownVerticalOffset(dp(4));
-        spinner.setDropDownWidth(dp(330));
-        BrushPresetAdapter presetAdapter = new BrushPresetAdapter(this, canvasView.brushes()); spinner.setAdapter(presetAdapter);
-        spinner.setSelection(presetAdapter.positionForSourceIndex(canvasView.selectedBrushIndex()));
-        spinner.setBackgroundColor(Color.rgb(58, 62, 78));
-        spinner.setOnItemSelectedListener(new SimpleItemSelectedListener(position -> {
+        BrushPresetAdapter presetAdapter = new BrushPresetAdapter(this, canvasView.brushes());
+        Button brushChooser = panelButton("选择画笔：" + canvasView.brush().presetName + " ▼");
+        ListView brushList = new ListView(this); brushList.setAdapter(presetAdapter);
+        brushList.setDividerHeight(dp(1)); brushList.setVerticalScrollBarEnabled(true);
+        brushList.setVisibility(View.GONE);
+        panel.addView(brushChooser, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+        panel.addView(brushList, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(176)));
+        brushChooser.setOnClickListener(v -> { boolean open=brushList.getVisibility()!=View.VISIBLE; brushList.setVisibility(open?View.VISIBLE:View.GONE); brushChooser.setText((open?"收起画笔：":"选择画笔：")+canvasView.brush().presetName+(open?" ▲":" ▼")); if(open)brushList.setSelection(presetAdapter.positionForSourceIndex(canvasView.selectedBrushIndex())); });
+        brushList.setOnItemClickListener((parent, view, position, id) -> {
             if (canvasView.brush().type == BrushSettings.Type.ERASER) return;
-            int sourceIndex = presetAdapter.getSourceIndex(position); if (sourceIndex == canvasView.selectedBrushIndex()) return;
-            canvasView.selectBrush(sourceIndex);
-            canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);
-            rebuildBrushInspector();
-            updateToolSelection();
-        }));
-        panel.addView(spinner, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
+            int sourceIndex=presetAdapter.getSourceIndex(position); if(sourceIndex==canvasView.selectedBrushIndex()){brushList.setVisibility(View.GONE);return;}
+            canvasView.selectBrush(sourceIndex); canvasView.setToolMode(FrameCanvasView.ToolMode.BRUSH);
+            rebuildBrushInspector(); updateToolSelection();
+        });
         }
         addSlider(panel, "大小", 499, Math.round(b.size) - 1, p -> { b.size = p + 1f; if (b.type == BrushSettings.Type.ERASER) ActiveBrushState.get().eraserSize = b.size; else ActiveBrushState.get().size = b.size; }, p -> (p + 1) + " px");
         addSlider(panel, "透明度", 100, Math.round(b.opacity * 100), p -> b.opacity = p / 100f, p -> p + "%");

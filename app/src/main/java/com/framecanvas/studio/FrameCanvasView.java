@@ -53,6 +53,11 @@ public final class FrameCanvasView extends View {
     private float lastY;
     private float lastPressure = 1f;
     private boolean drawing;
+    private float strokeTravel;
+    private boolean lastStrokeWasTap;
+    private long lastStrokeEndMs;
+    private AnimationFrame lastStrokeFrame;
+    private int lastStrokeLayer = -1;
     private boolean transforming;
     private boolean onionSkin = true;
     private int onionPrevious = 2;
@@ -535,8 +540,12 @@ public final class FrameCanvasView extends View {
                     return inside;
                 }
                 if (!inside || current.currentLayer().locked || !current.currentLayer().visible) return false;
-                current.checkpoint();
+                long now = System.currentTimeMillis();
+                boolean mergeRapidDots = lastStrokeWasTap && now - lastStrokeEndMs < 450
+                        && lastStrokeFrame == current && lastStrokeLayer == current.selectedLayer;
+                if (!mergeRapidDots) current.checkpoint();
                 drawing = true;
+                strokeTravel = 0f;
                 drawingToolType = event.getToolType(0);
                 lastX = x;
                 lastY = y;
@@ -551,6 +560,7 @@ public final class FrameCanvasView extends View {
                     return true;
                 }
                 if (!drawing) return false;
+                strokeTravel += (float)Math.hypot(x-lastX,y-lastY);
                 int history = event.getHistorySize();
                 int historyStride = Math.max(1, (history + 3) / 4);
                 for (int i = historyStride - 1; i < history; i += historyStride) {
@@ -888,6 +898,10 @@ public final class FrameCanvasView extends View {
     private void finishStroke(boolean notify) {
         brushEngine.end(lastX, lastY, lastPressure);
         drawing = false;
+        lastStrokeWasTap = strokeTravel < Math.max(2f, brush().size * .12f);
+        lastStrokeEndMs = System.currentTimeMillis();
+        lastStrokeFrame = current;
+        lastStrokeLayer = current.selectedLayer;
         lastDrawnFrame = current;
         current.invalidatePreview();
         if (notify && listener != null) listener.onStrokeFinished();
