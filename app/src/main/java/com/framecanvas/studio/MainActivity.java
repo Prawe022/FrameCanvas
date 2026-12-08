@@ -581,13 +581,13 @@ public final class MainActivity extends Activity {
         TextView colorHeading = text("颜色", 17, TEXT); colorHeading.setTypeface(colorHeading.getTypeface(), 1); panel.addView(colorHeading);
         ColorWheelView brushColorWheel = new ColorWheelView(this); brushColorWheel.setColor(canvasView.brush().color);
         brushColorWheel.setListener((color, finished) -> setBrushColor(color, finished));
-        panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(158)));
+        panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
         colorPreview = text(String.format(Locale.US, "#%06X", 0xFFFFFF & canvasView.brush().color), 13, Color.WHITE);
         colorPreview.setGravity(Gravity.CENTER); colorPreview.setBackground(makeRounded(canvasView.brush().color, 9)); colorPreview.setOnClickListener(v -> showColorDialog());
-        panel.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
+        panel.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)));
         panel.addView(buildPalette(true)); panel.addView(text("最近绘画使用的颜色", 12, MUTED));
         brushHistoryColorGrid = new GridLayout(this); brushHistoryColorGrid.setColumnCount(5);
-        for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> setBrushColor(color, true)); brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(42), dp(36))); }
+        for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> setBrushColor(color, true)); brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(34), dp(28))); }
         markSelectedColor(brushHistoryColorGrid, canvasView.brush().color);
         panel.addView(brushHistoryColorGrid); panel.addView(spacer(10));
         }
@@ -728,7 +728,7 @@ public final class MainActivity extends Activity {
             swatch.setContentDescription(String.format(Locale.US, "#%06X", 0xFFFFFF & color));
             swatch.setOnClickListener(v -> setBrushColor(color));
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
-            params.width = dp(42); params.height = dp(42); params.setMargins(dp(3), dp(3), dp(3), dp(3));
+            params.width = dp(34); params.height = dp(34); params.setMargins(dp(2), dp(2), dp(2), dp(2));
             grid.addView(swatch, params);
         }
         markSelectedColor(grid, canvasView.brush().color);
@@ -1451,7 +1451,7 @@ public final class MainActivity extends Activity {
             Button swatch = miniButton("");
             swatch.setTag(color);
             swatch.setOnClickListener(v -> setBrushColor(color, true));
-            brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(42), dp(36)));
+            brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(34), dp(28)));
         }
         markSelectedColor(brushHistoryColorGrid, canvasView.brush().color);
     }
