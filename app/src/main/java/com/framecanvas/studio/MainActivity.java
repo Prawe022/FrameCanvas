@@ -867,9 +867,6 @@ public final class MainActivity extends Activity {
         int newIndex = trackCount();
         if (newIndex >= 32) { toast("最多支持 32 条轨道"); return; }
         for (AnimationFrame frame : canvasView.frames()) {
-            // Imported media used to live outside all tracks as a reference bitmap.
-            // Move it into track 1 before creating the new transparent track.
-            frame.bakeReferenceIntoLayer(0);
             frame.layers.add(new FrameLayer("轨道 " + (newIndex + 1), frame.width(), frame.height()));
             frame.selectedLayer = newIndex; frame.invalidatePreview();
         }
@@ -877,7 +874,7 @@ public final class MainActivity extends Activity {
         toast("已添加轨道 " + (newIndex + 1));
     }
 
-    private void deleteTimelineTrack(int index){normalizeTrackLayers();if(trackCount()<=1||index<0||index>=trackCount())return;for(AnimationFrame frame:canvasView.frames()){if(index<frame.layers.size())frame.layers.remove(index).recycle();frame.selectedLayer=Math.max(0,Math.min(frame.selectedLayer>index?frame.selectedLayer-1:frame.selectedLayer,frame.layers.size()-1));frame.invalidatePreview();}selectedTrackIndex=Math.max(0,Math.min(selectedTrackIndex>index?selectedTrackIndex-1:selectedTrackIndex,trackCount()-1));selectTimelineTrack(selectedTrackIndex);refreshTimeline();scheduleAutosave();}
+    private void deleteTimelineTrack(int index){normalizeTrackLayers();if(trackCount()<=1||index<0||index>=trackCount())return;for(AnimationFrame frame:canvasView.frames()){if(index==0&&frame.hasReference())frame.setReference(null,false);if(index<frame.layers.size())frame.layers.remove(index).recycle();frame.selectedLayer=Math.max(0,Math.min(frame.selectedLayer>index?frame.selectedLayer-1:frame.selectedLayer,frame.layers.size()-1));frame.invalidatePreview();}selectedTrackIndex=Math.max(0,Math.min(selectedTrackIndex>index?selectedTrackIndex-1:selectedTrackIndex,trackCount()-1));selectTimelineTrack(selectedTrackIndex);refreshTimeline();scheduleAutosave();}
 
     private void moveTimelineTrack(int index,int direction){normalizeTrackLayers();int target=index+direction;if(index<0||target<0||index>=trackCount()||target>=trackCount())return;for(AnimationFrame frame:canvasView.frames()){FrameLayer moving=frame.layers.remove(index);frame.layers.add(target,moving);frame.invalidatePreview();}if(selectedTrackIndex==index)selectedTrackIndex=target;else if(selectedTrackIndex==target)selectedTrackIndex=index;selectTimelineTrack(selectedTrackIndex);refreshTimeline();scheduleAutosave();}
 
