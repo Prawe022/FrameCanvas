@@ -101,6 +101,7 @@ public final class MainActivity extends Activity {
     private TextView brushPresetLabel;
     private BrushPreviewView brushPreview;
     private GridLayout colorHistoryGrid;
+    private GridLayout brushCommonColorGrid, brushHistoryColorGrid, colorCommonColorGrid;
     private final List<Integer> recentColors = new ArrayList<>();
     private LinearLayout progressPanel;
     private ProgressBar importProgress;
@@ -584,11 +585,11 @@ public final class MainActivity extends Activity {
         colorPreview = text(String.format(Locale.US, "#%06X", 0xFFFFFF & canvasView.brush().color), 13, Color.WHITE);
         colorPreview.setGravity(Gravity.CENTER); colorPreview.setBackground(makeRounded(canvasView.brush().color, 9)); colorPreview.setOnClickListener(v -> showColorDialog());
         panel.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
-        panel.addView(buildPalette()); panel.addView(text("最近绘画使用的颜色", 12, MUTED));
-        GridLayout brushHistory = new GridLayout(this); brushHistory.setColumnCount(5);
-        for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> { setBrushColor(color, true); markSelectedColor(brushHistory, color); }); brushHistory.addView(swatch, new ViewGroup.LayoutParams(dp(42), dp(36))); }
-        markSelectedColor(brushHistory, canvasView.brush().color);
-        panel.addView(brushHistory); panel.addView(spacer(10));
+        panel.addView(buildPalette(true)); panel.addView(text("最近绘画使用的颜色", 12, MUTED));
+        brushHistoryColorGrid = new GridLayout(this); brushHistoryColorGrid.setColumnCount(5);
+        for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> setBrushColor(color, true)); brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(42), dp(36))); }
+        markSelectedColor(brushHistoryColorGrid, canvasView.brush().color);
+        panel.addView(brushHistoryColorGrid); panel.addView(spacer(10));
         }
         TextView parameterHeading = text(eraserPanel ? "橡皮参数" : "画笔参数", 17, TEXT); parameterHeading.setTypeface(parameterHeading.getTypeface(), 1); panel.addView(parameterHeading);
         if (!eraserPanel) {
@@ -695,7 +696,7 @@ public final class MainActivity extends Activity {
         colorPreview.setBackground(makeRounded(canvasView.brush().color, 9));
         colorPreview.setOnClickListener(v -> showColorDialog());
         page.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)));
-        page.addView(buildPalette());
+        page.addView(buildPalette(false));
         page.addView(text("最近使用的 10 个颜色", 12, MUTED));
         colorHistoryGrid = new GridLayout(this); colorHistoryGrid.setColumnCount(5); page.addView(colorHistoryGrid);
         refreshColorHistory();
@@ -712,7 +713,7 @@ public final class MainActivity extends Activity {
         grid.addView(button, params);
     }
 
-    private View buildPalette() {
+    private View buildPalette(boolean brushPanel) {
         int[] colors = { Color.rgb(35, 35, 42), Color.WHITE, Color.rgb(235, 75, 75),
                 Color.rgb(255, 174, 52), Color.rgb(255, 223, 65), Color.rgb(55, 190, 115),
                 Color.rgb(60, 145, 245), Color.rgb(121, 89, 240), Color.rgb(232, 87, 175) };
@@ -723,12 +724,13 @@ public final class MainActivity extends Activity {
             Button swatch = new Button(this);
             swatch.setTag(color); swatch.setPadding(0,0,0,0);
             swatch.setContentDescription(String.format(Locale.US, "#%06X", 0xFFFFFF & color));
-            swatch.setOnClickListener(v -> { setBrushColor(color); markSelectedColor(grid, color); });
+            swatch.setOnClickListener(v -> setBrushColor(color));
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
             params.width = dp(42); params.height = dp(42); params.setMargins(dp(3), dp(3), dp(3), dp(3));
             grid.addView(swatch, params);
         }
         markSelectedColor(grid, canvasView.brush().color);
+        if (brushPanel) brushCommonColorGrid = grid; else colorCommonColorGrid = grid;
         return grid;
     }
 
@@ -1410,7 +1412,15 @@ public final class MainActivity extends Activity {
             colorPreview.setBackground(makeRounded(color, 10));
         }
         if (colorWheel != null && colorWheel.getColor() != color) colorWheel.setColor(color);
+        refreshColorSelectionIndicators(color);
         canvasView.saveBrushSettings();
+    }
+
+    private void refreshColorSelectionIndicators(int color) {
+        if (brushCommonColorGrid != null) markSelectedColor(brushCommonColorGrid, color);
+        if (brushHistoryColorGrid != null) markSelectedColor(brushHistoryColorGrid, color);
+        if (colorCommonColorGrid != null) markSelectedColor(colorCommonColorGrid, color);
+        if (colorHistoryGrid != null) markSelectedColor(colorHistoryGrid, color);
     }
 
     private void loadRecentColors() {
