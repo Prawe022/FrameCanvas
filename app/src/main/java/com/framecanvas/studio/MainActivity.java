@@ -87,6 +87,7 @@ public final class MainActivity extends Activity {
     private final List<LinearLayout> timelineItems = new ArrayList<>();
     private TextView frameStatus;
     private TextView colorPreview;
+    private TextView brushColorPreview;
     private TextView layerStatus;
     private TextView layerOpacityLabel;
     private SeekBar layerOpacityBar;
@@ -615,13 +616,16 @@ public final class MainActivity extends Activity {
         if (!eraserPanel) {
         TextView colorHeading = text("颜色", 17, TEXT); colorHeading.setTypeface(colorHeading.getTypeface(), 1); panel.addView(colorHeading);
         ColorWheelView brushColorWheel = new ColorWheelView(this); brushColorWheel.setColor(canvasView.brush().color);
-        brushColorWheel.setListener((color, finished) -> setBrushColor(color, finished));
+        brushColorWheel.setListener((color, finished) -> {
+            updateColorPreview(brushColorPreview, color);
+            setBrushColor(color, finished);
+        });
         panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
-        colorPreview = text(String.format(Locale.US, "#%06X", canvasView.brush().color & 0xFFFFFF), 13, contrastColor(canvasView.brush().color));
-        colorPreview.setGravity(Gravity.CENTER);
-        colorPreview.setBackground(makeRounded(canvasView.brush().color, 9));
-        colorPreview.setOnClickListener(v -> showColorDialog());
-        panel.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)));
+        brushColorPreview = text(String.format(Locale.US, "#%06X", canvasView.brush().color & 0xFFFFFF), 13, contrastColor(canvasView.brush().color));
+        brushColorPreview.setGravity(Gravity.CENTER);
+        brushColorPreview.setBackground(makeRounded(canvasView.brush().color, 9));
+        brushColorPreview.setOnClickListener(v -> showColorDialog());
+        panel.addView(brushColorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)));
         panel.addView(buildPalette(true)); panel.addView(text("最近绘画使用的颜色", 12, MUTED));
         brushHistoryColorGrid = new GridLayout(this); brushHistoryColorGrid.setColumnCount(5);
         for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> setBrushColor(color, true)); brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(34), dp(28))); }
@@ -1456,17 +1460,21 @@ public final class MainActivity extends Activity {
     private void setBrushColor(int color, boolean finished) {
         canvasView.brush().color = color;
         ActiveBrushState.get().color = color;
-        if (colorPreview != null) {
-            colorPreview.setText(String.format(Locale.US, "#%06X", color & 0xFFFFFF));
-            colorPreview.setTextColor(contrastColor(color));
-            colorPreview.setBackground(makeRounded(color, 10));
-            colorPreview.invalidate();
-        }
+        updateColorPreview(brushColorPreview, color);
+        updateColorPreview(colorPreview, color);
         if (colorWheel != null && colorWheel.getColor() != color) colorWheel.setColor(color);
         if (finished) {
             refreshColorSelectionIndicators(color);
             canvasView.saveBrushSettings();
         }
+    }
+
+    private void updateColorPreview(TextView preview, int color) {
+        if (preview == null) return;
+        preview.setText(String.format(Locale.US, "#%06X", color & 0xFFFFFF));
+        preview.setTextColor(contrastColor(color));
+        preview.setBackground(makeRounded(color, 10));
+        preview.invalidate();
     }
 
     private void refreshColorSelectionIndicators(int color) {
