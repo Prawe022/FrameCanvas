@@ -1392,7 +1392,7 @@ public final class MainActivity extends Activity {
     }
 
     private void setBrushColor(int color, boolean recordHistory) {
-        canvasView.brush().color = color;
+        canvasView.setBrushColor(color);
         ActiveBrushState.get().color = color;
         if (colorPreview != null) {
             colorPreview.setText(String.format(Locale.US, "#%06X", color & 0xFFFFFF));
@@ -1400,6 +1400,7 @@ public final class MainActivity extends Activity {
             colorPreview.setBackground(makeRounded(color, 10));
         }
         if (colorWheel != null && colorWheel.getColor() != color) colorWheel.setColor(color);
+        if (brushPreview != null) brushPreview.setBrush(canvasView.brush());
         canvasView.saveBrushSettings();
     }
 

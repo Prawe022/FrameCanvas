@@ -156,6 +156,7 @@ public final class FrameCanvasView extends View {
     public void addImportedBrush(BrushSettings brush) { brushLibrary.addAndSelect(brush);brushEngine.prepare(brush());invalidate(); }
     public int installImportedBrushes(List<BrushSettings> brushes) throws Exception { int count=brushLibrary.installAllAndSelect(brushes);if(count>0)brushEngine.prepare(brush());invalidate();return count; }
     public void saveBrushSettings() { brushLibrary.saveCurrent(); }
+    public void setBrushColor(int color){brush().color=color;gpuRenderer.updateColor(color);invalidate();}
     public String currentBrushEngineLabel(){if(useHighQualityRenderer(brush()))return gpuRenderer.hasActiveGlContext()?"高质量 GPU 引擎":"旧兼容引擎（设备 EGL 不可用）";return "旧兼容引擎";}
     public void resetCurrentBrush() { brushLibrary.resetCurrent(); invalidate(); }
     public void setSilkySmoothing(boolean enabled) { silkySmoothing = enabled; brushEngine.setSilky(enabled); }
