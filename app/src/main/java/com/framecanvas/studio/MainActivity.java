@@ -92,6 +92,9 @@ public final class MainActivity extends Activity {
     private TextView layerOpacityLabel;
     private SeekBar layerOpacityBar;
     private Button playButton;
+    private Button activeTrackButton;
+    private int selectedTrackIndex;
+    private boolean timelineTrackImportPending;
     private Button toolBrushButton;
     private Button toolEraserButton;
     private Button toolPickerButton;
@@ -300,7 +303,7 @@ public final class MainActivity extends Activity {
         menu.setOnMenuItemClickListener(item -> {
             switch (item.getItemId()) {
                 case 1: showNewProjectDialog(); return true;
-                case 2: openProjectPicker(); return true;
+                case 2: showProjectBrowser(); return true;
                 case 3: openProjectSaver(); return true;
                 case 4: openGifPicker(); return true;
                 case 5: openVideoPicker(); return true;
@@ -374,10 +377,11 @@ public final class MainActivity extends Activity {
         button.setTextColor(TEXT);
         button.setAllCaps(false);
         button.setPadding(0, 0, 0, 0);
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(54), dp(42));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(58), dp(48));
         params.setMargins(0, 0, 0, dp(3));
         button.setLayoutParams(params);
         button.setBackground(makeRounded(Color.rgb(43, 47, 60), 12));
+        button.setOnTouchListener((v,e)->{ViewParent p=v.getParent();if(p!=null)p.requestDisallowInterceptTouchEvent(e.getActionMasked()!=MotionEvent.ACTION_UP&&e.getActionMasked()!=MotionEvent.ACTION_CANCEL);return false;});
         return button;
     }
 
@@ -391,7 +395,8 @@ public final class MainActivity extends Activity {
         toolPickerButton.setBackground(makeRounded(picker ? ACCENT : Color.rgb(43, 47, 60), 12));
         setToolHighlight(toolFillButton, FrameCanvasView.ToolMode.FILL); setToolHighlight(toolShapeButton, FrameCanvasView.ToolMode.SHAPE);
         setToolHighlight(toolSelectButton, FrameCanvasView.ToolMode.SELECT);
-        setToolHighlight(toolTextButton, FrameCanvasView.ToolMode.TEXT); setToolHighlight(toolGuideButton, FrameCanvasView.ToolMode.GUIDE);
+        setToolHighlight(toolTextButton, FrameCanvasView.ToolMode.TEXT);
+        if(toolGuideButton!=null)toolGuideButton.setBackground(makeRounded(canvasView.gridMode()!=FrameCanvasView.GridMode.NONE?ACCENT:Color.rgb(43,47,60),12));
         setToolHighlight(toolPenButton, FrameCanvasView.ToolMode.PEN);
         if(toolSmoothButton!=null)toolSmoothButton.setBackground(makeRounded(canvasView.isSilkySmoothing()?ACCENT:Color.rgb(43,47,60),12));
     }
@@ -693,7 +698,7 @@ public final class MainActivity extends Activity {
         layerList.setOrientation(LinearLayout.VERTICAL);
         panel.addView(layerList);
         GridLayout actions = new GridLayout(this);
-        actions.setColumnCount(3);
+        actions.setColumnCount(4);
         addLayerAction(actions, "+ 图层", v -> { recordGlobalChange(); canvasView.addLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
         addLayerAction(actions, "复制", v -> { recordGlobalChange(); canvasView.duplicateLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
         addLayerAction(actions, "删除", v -> { recordGlobalChange(); canvasView.deleteLayer(); refreshLayers(); refreshCurrentThumbnail(); scheduleAutosave(); });
@@ -797,7 +802,10 @@ public final class MainActivity extends Activity {
         addTimelineAction(actions, "循环起点", v -> { loopStart = canvasView.currentIndex(); if (loopEnd < loopStart) loopEnd = loopStart; updateTimelineSelection(); scheduleAutosave(); });
         addTimelineAction(actions, "循环终点", v -> { loopEnd = canvasView.currentIndex(); if (loopStart > loopEnd) loopStart = loopEnd; updateTimelineSelection(); scheduleAutosave(); });
         addTimelineAction(actions, "全区循环", v -> { loopStart = 0; loopEnd = canvasView.frames().size() - 1; updateTimelineSelection(); scheduleAutosave(); });
-        area.addView(actions, new LinearLayout.LayoutParams(dp(282), ViewGroup.LayoutParams.MATCH_PARENT));
+        activeTrackButton = addTimelineAction(actions, "轨道 1", v -> showTrackSelector());
+        addTimelineAction(actions, "+ 新轨道", v -> addTimelineTrack());
+        addTimelineAction(actions, "导入轨道素材", v -> showTrackImportChoice());
+        area.addView(actions, new LinearLayout.LayoutParams(dp(376), ViewGroup.LayoutParams.MATCH_PARENT));
         timelineScroll = new HorizontalScrollView(this);
         timelineScroll.setFillViewport(true);
         timelineStrip = new LinearLayout(this);
@@ -808,12 +816,52 @@ public final class MainActivity extends Activity {
         return area;
     }
 
-    private void addTimelineAction(GridLayout grid, String label, View.OnClickListener listener) {
+    private Button addTimelineAction(GridLayout grid, String label, View.OnClickListener listener) {
         Button button = miniButton(label);
         button.setOnClickListener(listener);
+        button.setOnTouchListener((v,e)->{ViewParent p=v.getParent();if(p!=null)p.requestDisallowInterceptTouchEvent(e.getActionMasked()!=MotionEvent.ACTION_UP&&e.getActionMasked()!=MotionEvent.ACTION_CANCEL);return false;});
         GridLayout.LayoutParams params = new GridLayout.LayoutParams();
         params.width = dp(90); params.height = dp(42); params.setMargins(dp(2), dp(2), dp(2), dp(2));
         grid.addView(button, params);
+        return button;
+    }
+
+    private int trackCount() { return canvasView.frames().isEmpty() ? 1 : canvasView.frames().get(0).layers.size(); }
+
+    private void updateActiveTrackButton() {
+        selectedTrackIndex = Math.max(0, Math.min(selectedTrackIndex, trackCount() - 1));
+        if (activeTrackButton != null) {
+            activeTrackButton.setText("轨道 " + (selectedTrackIndex + 1));
+            activeTrackButton.setBackground(makeRounded(ACCENT, 8));
+        }
+    }
+
+    private void showTrackSelector() {
+        String[] names = new String[trackCount()];
+        for (int i = 0; i < names.length; i++) names[i] = "轨道 " + (i + 1);
+        new AlertDialog.Builder(this).setTitle("选择时间轨道").setSingleChoiceItems(names, selectedTrackIndex, (d, which) -> {
+            selectedTrackIndex = which;
+            for (AnimationFrame frame : canvasView.frames()) frame.selectedLayer = Math.min(which, frame.layers.size() - 1);
+            canvasView.invalidate(); refreshLayers(); updateActiveTrackButton(); d.dismiss();
+        }).setNegativeButton("取消", null).show();
+    }
+
+    private void addTimelineTrack() {
+        int newIndex = trackCount();
+        if (newIndex >= 32) { toast("最多支持 32 条轨道"); return; }
+        for (AnimationFrame frame : canvasView.frames()) {
+            frame.layers.add(new FrameLayer("轨道 " + (newIndex + 1), frame.width(), frame.height()));
+            frame.selectedLayer = newIndex; frame.invalidatePreview();
+        }
+        selectedTrackIndex = newIndex; updateActiveTrackButton(); refreshLayers(); refreshTimeline(); scheduleAutosave();
+        toast("已添加轨道 " + (newIndex + 1));
+    }
+
+    private void showTrackImportChoice() {
+        timelineTrackImportPending = true;
+        new AlertDialog.Builder(this).setTitle("导入到轨道 " + (selectedTrackIndex + 1))
+                .setItems(new String[]{"导入 GIF", "导入视频"}, (d, which) -> { if (which == 0) openGifPicker(); else openVideoPicker(); })
+                .setNegativeButton("取消", (d,w) -> timelineTrackImportPending = false).show();
     }
 
     private void copyDrawingToNext() {
@@ -901,6 +949,7 @@ public final class MainActivity extends Activity {
             timelineItems.add(item);
         }
         clampLoop(); updateTimelineSelection(); refreshLayers();
+        updateActiveTrackButton();
     }
 
     private void queueThumbnail(AnimationFrame frame, int index, int generation) {
@@ -949,7 +998,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void selectFrame(int index) { canvasView.selectFrame(index); updateTimelineSelection(); refreshLayers(); if (playing) keepCurrentFrameVisible(); }
+    private void selectFrame(int index) { canvasView.selectFrame(index); canvasView.currentFrame().selectedLayer=Math.min(selectedTrackIndex,canvasView.currentFrame().layers.size()-1); updateTimelineSelection(); refreshLayers(); updateActiveTrackButton(); if (playing) keepCurrentFrameVisible(); }
 
     private void keepCurrentFrameVisible() {
         if (timelineScroll == null || timelineItems.isEmpty()) return;
@@ -1128,12 +1177,12 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) {if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){projectLibraryImportPending=false;showProjectBrowser();}return;}
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){projectLibraryImportPending=false;showProjectBrowser();}if(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)timelineTrackImportPending=false;return;}
         Uri uri = data.getData();
         if(projectLibraryImportPending&&(requestCode==REQUEST_IMPORT_GIF||requestCode==REQUEST_IMPORT_VIDEO)){requestImportedProjectName(uri,requestCode==REQUEST_IMPORT_GIF);return;}
         if (requestCode == REQUEST_OPEN_PROJECT || requestCode == REQUEST_SAVE_PROJECT) rememberProjectUri(uri, data.getFlags());
-        if (requestCode == REQUEST_IMPORT_GIF) importGif(uri);
-        else if (requestCode == REQUEST_IMPORT_VIDEO) importVideo(uri);
+        if (requestCode == REQUEST_IMPORT_GIF) prepareMediaImport(uri,true);
+        else if (requestCode == REQUEST_IMPORT_VIDEO) prepareMediaImport(uri,false);
         else if (requestCode == REQUEST_OPEN_PROJECT) loadProject(uri);
         else if (requestCode == REQUEST_SAVE_PROJECT) saveProject(uri);
         else if (requestCode == REQUEST_EXPORT_GIF) exportGif(uri);
@@ -1180,7 +1229,7 @@ public final class MainActivity extends Activity {
     private void showManagedNewProjectDialog(){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(24),dp(6),dp(24),0);EditText name=new EditText(this);name.setHint("项目名称");name.setText(nextDefaultProjectName());Spinner resolution=new Spinner(this);String[] presets={"1920 × 1080","1280 × 720","1080 × 1080","2048 × 1536","自定义"};resolution.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,presets));EditText width=numberInput("宽度","1920"),height=numberInput("高度","1080");resolution.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{int[][] sizes={{1920,1080},{1280,720},{1080,1080},{2048,1536}};if(p<sizes.length){width.setText(String.valueOf(sizes[p][0]));height.setText(String.valueOf(sizes[p][1]));}}));content.addView(name);content.addView(resolution);content.addView(width);content.addView(height);new AlertDialog.Builder(this).setTitle("创建项目 / 选择分辨率").setView(content).setNegativeButton("返回",(d,w)->showProjectBrowser()).setPositiveButton("创建",(d,w)->{try{String projectName=name.getText().toString().trim();int cw=Integer.parseInt(width.getText().toString()),ch=Integer.parseInt(height.getText().toString());if(projectName.isEmpty()||cw<64||ch<64||cw>4096||ch>4096||(long)cw*ch>12_000_000L){toast("请填写名称和有效画布尺寸");showProjectBrowser();return;}File file=managedProjectFile(projectName);if(file.exists()){toast("项目名称已经存在");showProjectBrowser();return;}List<AnimationFrame> frames=new ArrayList<>();AnimationFrame frame=new AnimationFrame(cw,ch);frame.durationMs=defaultDuration();frames.add(frame);canvasView.setFrames(frames);loopStart=loopEnd=0;currentProjectName=projectName;currentManagedProject=file;refreshTimeline();saveManagedProject(file,true);}catch(Exception e){toast("无法创建项目");showProjectBrowser();}}).show();}
 
     private void showProjectImportChoice(){new AlertDialog.Builder(this).setTitle("导入为新项目").setItems(new String[]{"导入 GIF","导入视频"},(d,which)->{projectLibraryImportPending=true;if(which==0)openGifPicker();else openVideoPicker();}).setNegativeButton("返回",(d,w)->showProjectBrowser()).show();}
-    private void requestImportedProjectName(Uri uri,boolean gif){EditText name=new EditText(this);name.setText(nextDefaultProjectName());name.setSelectAllOnFocus(true);new AlertDialog.Builder(this).setTitle("输入项目名称").setView(name).setNegativeButton("返回",(d,w)->{projectLibraryImportPending=false;showProjectBrowser();}).setPositiveButton("开始导入",(d,w)->{String value=name.getText().toString().trim();if(value.isEmpty())value=nextDefaultProjectName();if(managedProjectFile(value).exists()){toast("项目名称已经存在");projectLibraryImportPending=false;showProjectBrowser();return;}pendingManagedImportName=value;projectLibraryImportPending=false;if(gif)importGif(uri);else importVideo(uri);}).show();}
+    private void requestImportedProjectName(Uri uri,boolean gif){EditText name=new EditText(this);name.setText(nextDefaultProjectName());name.setSelectAllOnFocus(true);new AlertDialog.Builder(this).setTitle("输入项目名称").setView(name).setNegativeButton("返回",(d,w)->{projectLibraryImportPending=false;showProjectBrowser();}).setPositiveButton("开始导入",(d,w)->{String value=name.getText().toString().trim();if(value.isEmpty())value=nextDefaultProjectName();if(managedProjectFile(value).exists()){toast("项目名称已经存在");projectLibraryImportPending=false;showProjectBrowser();return;}pendingManagedImportName=value;projectLibraryImportPending=false;prepareMediaImport(uri,gif);}).show();}
 
     private void loadProjectCover(File file,ImageView view){File preview=managedPreviewFile(file);Bitmap ready=BitmapFactory.decodeFile(preview.getAbsolutePath());if(ready!=null){view.setImageBitmap(ready);return;}thumbnailExecutor.execute(()->{List<AnimationFrame> frames=null;try(InputStream input=new FileInputStream(file)){ProjectIO.Project project=ProjectIO.load(input);frames=project.frames;Bitmap composite=frames.get(0).composite(Color.rgb(32,35,44));Bitmap cover=scaleProjectCover(composite);composite.recycle();try(OutputStream output=new FileOutputStream(preview)){cover.compress(Bitmap.CompressFormat.PNG,100,output);}runOnUiThread(()->view.setImageBitmap(cover));}catch(Exception ignored){}finally{if(frames!=null)ProjectIO.recycle(frames);}});}
     private Bitmap scaleProjectCover(Bitmap source){int width=480,height=270;Bitmap output=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);Canvas canvas=new Canvas(output);canvas.drawColor(Color.rgb(32,35,44));float scale=Math.min((float)width/source.getWidth(),(float)height/source.getHeight());float w=source.getWidth()*scale,h=source.getHeight()*scale;Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);canvas.drawBitmap(source,null,new android.graphics.RectF((width-w)/2f,(height-h)/2f,(width+w)/2f,(height+h)/2f),paint);return output;}
@@ -1241,7 +1290,43 @@ public final class MainActivity extends Activity {
         return segment == null ? "ImportedBrush.myb" : segment;
     }
 
-    private void importGif(Uri uri) {
+    private static final class MediaImportOptions {
+        int width, height, fps, sourceWidth, sourceHeight, sourceFps, sourceFrames, durationMs;
+    }
+
+    private void prepareMediaImport(Uri uri, boolean gif) {
+        setBusy(true, "正在读取素材信息…");
+        new Thread(() -> {
+            try {
+                MediaImportOptions info = new MediaImportOptions();
+                if (gif) {
+                    byte[] data;
+                    try (InputStream input=getContentResolver().openInputStream(uri);ByteArrayOutputStream out=new ByteArrayOutputStream()) { byte[] b=new byte[32768];int n;while((n=input.read(b))>=0)out.write(b,0,n);data=out.toByteArray(); }
+                    Movie movie=Movie.decodeByteArray(data,0,data.length);if(movie==null)throw new IllegalArgumentException("GIF 无法解析");
+                    GifTimeline timeline=GifTimeline.parse(data);info.sourceWidth=movie.width();info.sourceHeight=movie.height();info.durationMs=Math.max(1,movie.duration());info.sourceFrames=Math.max(1,timeline.timesMs.length);info.sourceFps=Math.max(1,Math.round(info.sourceFrames*1000f/info.durationMs));
+                } else {
+                    MediaMetadataRetriever retriever=new MediaMetadataRetriever();
+                    try(ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(uri,"r")){retriever.setDataSource(fd.getFileDescriptor());info.sourceWidth=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));info.sourceHeight=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));info.durationMs=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));String count=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT);String rate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE);info.sourceFrames=count==null?Math.max(1,Math.round(info.durationMs/1000f*30)):Math.max(1,Integer.parseInt(count));info.sourceFps=rate==null?Math.max(1,Math.round(info.sourceFrames*1000f/info.durationMs)):Math.max(1,Math.round(Float.parseFloat(rate)));}finally{retriever.release();}
+                }
+                info.width=info.sourceWidth;info.height=info.sourceHeight;info.fps=Math.min(60,info.sourceFps);
+                runOnUiThread(()->{setBusy(false,null);showMediaImportOptions(uri,gif,info);});
+            } catch(Exception e) { runOnUiThread(()->{timelineTrackImportPending=false;failBusy("读取素材信息失败："+safeMessage(e));}); }
+        },"media-probe").start();
+    }
+
+    private void showMediaImportOptions(Uri uri, boolean gif, MediaImportOptions info) {
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(6),dp(20),0);
+        TextView source=text("原始："+info.sourceWidth+" × "+info.sourceHeight+" · "+info.sourceFps+" FPS · "+info.sourceFrames+" 帧",14,TEXT);panel.addView(source);
+        Spinner preset=new Spinner(this);String[] presets={"保持原始分辨率","1920 × 1080","1280 × 720","960 × 540","720 × 720","自定义分辨率"};preset.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,presets));panel.addView(preset);
+        EditText width=numberInput("宽度",String.valueOf(info.width)),height=numberInput("高度",String.valueOf(info.height)),rate=numberInput("帧率",String.valueOf(info.fps));panel.addView(width);panel.addView(height);panel.addView(rate);
+        TextView result=text("",14,ACCENT);panel.addView(result);
+        Runnable refresh=()->{try{int w=Integer.parseInt(width.getText().toString()),h=Integer.parseInt(height.getText().toString()),f=Math.max(1,Integer.parseInt(rate.getText().toString()));int count=Math.max(1,(int)Math.ceil(info.durationMs*f/1000d));result.setText("导入后："+w+" × "+h+" · "+f+" FPS · "+count+" 帧"+(w!=info.sourceWidth||h!=info.sourceHeight||f!=info.sourceFps?"（压缩/转换）":"（保持原始）"));}catch(Exception ignored){result.setText("请输入有效参数");}};
+        android.text.TextWatcher watcher=new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){refresh.run();}public void afterTextChanged(android.text.Editable e){}};width.addTextChangedListener(watcher);height.addTextChangedListener(watcher);rate.addTextChangedListener(watcher);
+        preset.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{int[][] sizes={{info.sourceWidth,info.sourceHeight},{1920,1080},{1280,720},{960,540},{720,720}};if(p<sizes.length){width.setText(String.valueOf(sizes[p][0]));height.setText(String.valueOf(sizes[p][1]));}refresh.run();}));refresh.run();
+        new AlertDialog.Builder(this).setTitle(timelineTrackImportPending?"插入素材到当前轨道":"导入素材设置").setView(panel).setNegativeButton("取消",(d,w)->timelineTrackImportPending=false).setPositiveButton("开始导入",(d,w)->{try{info.width=Integer.parseInt(width.getText().toString());info.height=Integer.parseInt(height.getText().toString());info.fps=Integer.parseInt(rate.getText().toString());if(info.width<64||info.height<64||info.width>4096||info.height>4096||info.fps<1||info.fps>60)throw new Exception();if(gif)importGif(uri,info);else importVideo(uri,info);}catch(Exception e){timelineTrackImportPending=false;toast("请输入有效分辨率和 1–60 FPS");}}).show();
+    }
+
+    private void importGif(Uri uri, MediaImportOptions options) {
         setBusy(true, "正在拆分 GIF…");
         showImportProgress("正在读取原始 GIF…", 2);
         new Thread(() -> {
@@ -1256,25 +1341,25 @@ public final class MainActivity extends Activity {
                 if (movie == null || movie.width() <= 0 || movie.height() <= 0) throw new IllegalArgumentException("GIF 文件无法解析");
                 int sourceWidth = movie.width(), sourceHeight = movie.height();
                 int duration = movie.duration() > 0 ? movie.duration() : 1000;
-                int width = sourceWidth, height = sourceHeight;
+                int width = options.width, height = options.height;
                 GifTimeline timeline = GifTimeline.parse(gif);
-                int count = timeline.timesMs.length;
-                if (count == 0) count = Math.max(1, (int) Math.ceil(duration / (double) defaultDuration()));
+                boolean preserveTiming=options.fps==options.sourceFps;
+                int count = preserveTiming&&timeline.timesMs.length>0?timeline.timesMs.length:Math.max(1,(int)Math.ceil(duration*options.fps/1000d));
                 GifFrameSource.Shared gifSource = GifFrameSource.create(gif, movie);
                 for (int i = 0; i < count; i++) {
                     AnimationFrame frame = new AnimationFrame(width, height);
-                    frame.durationMs = timeline.delaysMs.length == count ? timeline.delaysMs[i] : Math.max(10, duration / count);
-                    int timeMs = timeline.timesMs.length == count ? timeline.timesMs[i] : (count == 1 ? 0 : (int) ((long) i * duration / count));
+                    frame.durationMs = preserveTiming&&timeline.delaysMs.length==count?timeline.delaysMs[i]:Math.max(10,Math.round(1000f/options.fps));
+                    int timeMs = preserveTiming&&timeline.timesMs.length==count?timeline.timesMs[i]:(count==1?0:(int)((long)i*duration/count));
                     frame.setGifSource(GifFrameSource.at(gifSource, timeMs));
                     imported.add(frame);
                     if (i % Math.max(1, count / 30) == 0) updateImportProgress("正在建立无损帧索引", 40 + i * 55 / count);
                 }
-                runOnUiThread(() -> acceptImported(imported, "已按原尺寸导入全部 " + imported.size() + " 个 GIF 帧"));
+                runOnUiThread(() -> { fps=options.fps; acceptImported(imported, "已导入 " + imported.size() + " 个 GIF 帧"); });
             } catch (Exception e) { ProjectIO.recycle(imported); runOnUiThread(() -> failBusy("GIF 导入失败：" + safeMessage(e))); }
         }, "gif-import").start();
     }
 
-    private void importVideo(Uri uri) {
+    private void importVideo(Uri uri, MediaImportOptions options) {
         setBusy(true, "正在导入全部视频帧…");
         showImportProgress("正在读取视频…", 2);
         new Thread(() -> {
@@ -1288,10 +1373,8 @@ public final class MainActivity extends Activity {
                 if (durationMs <= 0) throw new IllegalArgumentException("无法取得视频时长");
                 Bitmap first = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST);
                 if (first == null) throw new IllegalArgumentException("视频中没有可读取的画面");
-                int width = first.getWidth(), height = first.getHeight();
-                String countValue = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT);
-                int count = countValue == null ? Math.max(1, (int) Math.ceil(durationMs / (double) defaultDuration()))
-                        : Math.max(1, Integer.parseInt(countValue));
+                int width = options.width, height = options.height;
+                int count = Math.max(1,(int)Math.ceil(durationMs*options.fps/1000d));
                 for (int i = 0; i < count; i++) {
                     long timeUs = Math.min(durationMs * 1000L - 1, (long) i * durationMs * 1000L / count);
                     Bitmap source = i == 0 ? first : retriever.getFrameAtTime(Math.max(0, timeUs), MediaMetadataRetriever.OPTION_CLOSEST);
@@ -1301,20 +1384,42 @@ public final class MainActivity extends Activity {
                     if (scaled != source) scaled.recycle();
                     source.recycle();
                     AnimationFrame frame = new AnimationFrame(width, height);
-                    frame.durationMs = Math.max(10, (int) (durationMs / count)); frame.setReference(reference); frame.cacheAndRelease(); imported.add(frame);
+                    frame.durationMs = Math.max(10,Math.round(1000f/options.fps)); frame.setReference(reference); frame.cacheAndRelease(); imported.add(frame);
                     if (i % Math.max(1, count / 50) == 0) updateImportProgress("正在导入全部视频帧", 5 + i * 90 / count);
                 }
                 if (imported.isEmpty()) throw new IllegalArgumentException("视频中没有可读取的画面");
-                runOnUiThread(() -> acceptImported(imported, "已按原尺寸导入全部 " + imported.size() + " 个视频帧"));
+                runOnUiThread(() -> { fps=options.fps; acceptImported(imported, "已导入 " + imported.size() + " 个视频帧"); });
             } catch (Exception e) { ProjectIO.recycle(imported); runOnUiThread(() -> failBusy("视频导入失败：" + safeMessage(e))); }
             finally { try { retriever.release(); } catch (Exception ignored) { } }
         }, "video-import").start();
     }
 
     private void acceptImported(List<AnimationFrame> imported, String message) {
+        if (timelineTrackImportPending) { insertImportedIntoTrack(imported, message); return; }
         recordGlobalChange(); canvasView.setFrames(imported); loopStart = 0; loopEnd = imported.size() - 1;
         hideImportProgress(); setBusy(false, null); refreshTimeline(); scheduleAutosave(); toast(message);
         if(pendingManagedImportName!=null){currentProjectName=pendingManagedImportName;currentManagedProject=managedProjectFile(currentProjectName);pendingManagedImportName=null;saveManagedProject(currentManagedProject,true);}
+    }
+
+    private void insertImportedIntoTrack(List<AnimationFrame> imported, String message) {
+        timelineTrackImportPending=false;
+        int start=canvasView.currentIndex(),tracks=Math.max(trackCount(),selectedTrackIndex+1);
+        int canvasWidth=canvasView.currentFrame().width(),canvasHeight=canvasView.currentFrame().height();
+        while(canvasView.frames().size()<start+imported.size()){
+            AnimationFrame frame=new AnimationFrame(canvasWidth,canvasHeight);frame.durationMs=Math.max(10,Math.round(1000f/fps));
+            while(frame.layers.size()<tracks)frame.layers.add(new FrameLayer("轨道 "+(frame.layers.size()+1),canvasWidth,canvasHeight));
+            canvasView.frames().add(frame);
+        }
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        for(int i=0;i<imported.size();i++){
+            AnimationFrame target=canvasView.frames().get(start+i);
+            while(target.layers.size()<tracks)target.layers.add(new FrameLayer("轨道 "+(target.layers.size()+1),canvasWidth,canvasHeight));
+            Bitmap source=imported.get(i).composite(Color.TRANSPARENT),destination=target.layers.get(selectedTrackIndex).editBitmap();
+            float scale=Math.min((float)canvasWidth/source.getWidth(),(float)canvasHeight/source.getHeight());float w=source.getWidth()*scale,h=source.getHeight()*scale;
+            new Canvas(destination).drawBitmap(source,null,new android.graphics.RectF((canvasWidth-w)/2f,(canvasHeight-h)/2f,(canvasWidth+w)/2f,(canvasHeight+h)/2f),paint);source.recycle();
+            target.durationMs=imported.get(i).durationMs;target.selectedLayer=selectedTrackIndex;target.invalidatePreview();
+        }
+        ProjectIO.recycle(imported);loopEnd=canvasView.frames().size()-1;canvasView.selectFrame(start);hideImportProgress();setBusy(false,null);refreshTimeline();scheduleAutosave();toast(message+"，已从当前帧插入轨道 "+(selectedTrackIndex+1));
     }
 
     private void saveProject(Uri uri) {
@@ -1547,7 +1652,7 @@ public final class MainActivity extends Activity {
         Button button = new Button(this);
         button.setText(label); button.setTextColor(TEXT); button.setTextSize(11); button.setAllCaps(false);
         button.setPadding(dp(4), 0, dp(4), 0); button.setBackground(makeRounded(Color.rgb(49, 53, 68), 8));
-        button.setOnTouchListener((v, event) -> { if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) { v.animate().scaleX(.95f).scaleY(.95f).setDuration(60).start(); v.setAlpha(.78f); } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP || event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) { v.animate().scaleX(1f).scaleY(1f).setDuration(80).start(); v.setAlpha(1f); } return false; });
+        button.setOnTouchListener((v, event) -> { ViewParent parent=v.getParent();if(parent!=null)parent.requestDisallowInterceptTouchEvent(event.getActionMasked()!=MotionEvent.ACTION_UP&&event.getActionMasked()!=MotionEvent.ACTION_CANCEL);if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) { v.animate().scaleX(.97f).scaleY(.97f).setDuration(35).start(); v.setAlpha(.82f); } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP || event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) { v.animate().scaleX(1f).scaleY(1f).setDuration(45).start(); v.setAlpha(1f); } return false; });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(74), dp(32));
         params.setMargins(dp(2), 0, dp(2), 0); button.setLayoutParams(params); return button;
     }
