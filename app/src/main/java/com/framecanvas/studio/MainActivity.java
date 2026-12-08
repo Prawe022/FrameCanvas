@@ -188,7 +188,7 @@ public final class MainActivity extends Activity {
         crashLogFile=new File(getFilesDir(),"last_crash.txt");
         Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
-            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.5");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
+            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.6");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
             if(previous!=null)previous.uncaughtException(thread,error);
         });
     }
