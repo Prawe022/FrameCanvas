@@ -29,8 +29,6 @@ public final class ProjectIO {
 
     private ProjectIO() { }
 
-    public interface ProgressListener { void onProgress(int percent); }
-
     public static final class Project {
         public final List<AnimationFrame> frames;
         public final int fps;
@@ -53,11 +51,6 @@ public final class ProjectIO {
 
     public static void save(OutputStream output, List<AnimationFrame> frames,
                             int fps, int loopStart, int loopEnd) throws Exception {
-        save(output, frames, fps, loopStart, loopEnd, null);
-    }
-
-    public static void save(OutputStream output, List<AnimationFrame> frames,
-                            int fps, int loopStart, int loopEnd, ProgressListener progress) throws Exception {
         if (frames.isEmpty()) throw new IllegalArgumentException("工程没有动画帧");
         JSONObject manifest = new JSONObject();
         manifest.put("format", "FrameCanvasProject");
@@ -101,7 +94,6 @@ public final class ProjectIO {
             zip.putNextEntry(new ZipEntry("project.json"));
             zip.write(manifest.toString().getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
-            report(progress, 10);
             for (Map.Entry<String, File> source : gifSources.entrySet()) writeFile(zip, source.getKey(), source.getValue());
             for (int i = 0; i < frames.size(); i++) {
                 AnimationFrame frame = frames.get(i);
@@ -110,15 +102,9 @@ public final class ProjectIO {
                     if (frame.layers.get(j).hasPixels()) writeBitmap(zip, "layers/" + i + "/" + j + ".png", frame.layers.get(j).bitmap());
                 }
                 frame.cacheAndRelease();
-                report(progress, 10 + (i + 1) * 88 / frames.size());
             }
             zip.finish();
-            report(progress, 100);
         }
-    }
-
-    private static void report(ProgressListener listener, int percent) {
-        if (listener != null) listener.onProgress(Math.max(0, Math.min(100, percent)));
     }
 
     public static Project load(InputStream input) throws Exception {

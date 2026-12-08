@@ -14,14 +14,7 @@ import java.util.List;
 public final class Mp4Encoder {
     private Mp4Encoder() { }
 
-    public interface ProgressListener { void onProgress(int percent); }
-
     public static void encode(FileDescriptor descriptor, List<AnimationFrame> frames, int fps) throws Exception {
-        encode(descriptor, frames, fps, null);
-    }
-
-    public static void encode(FileDescriptor descriptor, List<AnimationFrame> frames, int fps,
-                              ProgressListener progress) throws Exception {
         int sourceWidth = frames.get(0).width();
         int sourceHeight = frames.get(0).height();
         int width = sourceWidth & ~1;
@@ -45,8 +38,7 @@ public final class Mp4Encoder {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
             long frameIndex = 0;
-            for (int frameNumber = 0; frameNumber < frames.size(); frameNumber++) {
-                AnimationFrame frame = frames.get(frameNumber);
+            for (AnimationFrame frame : frames) {
                 Bitmap composite = frame.composite(0xFFFFFFFF);
                 Bitmap prepared = composite;
                 if (composite.getWidth() != width || composite.getHeight() != height) {
@@ -61,11 +53,9 @@ public final class Mp4Encoder {
                 if (prepared != composite) prepared.recycle();
                 composite.recycle();
                 frame.cacheAndRelease();
-                if (progress != null) progress.onProgress(5 + (frameNumber + 1) * 90 / frames.size());
             }
             queue(codec, state, new byte[0], frameIndex * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             drain(state, true);
-            if (progress != null) progress.onProgress(100);
         } finally {
             try { codec.stop(); } catch (Exception ignored) { }
             codec.release();

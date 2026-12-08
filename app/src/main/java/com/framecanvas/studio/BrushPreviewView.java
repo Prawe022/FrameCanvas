@@ -20,7 +20,6 @@ public final class BrushPreviewView extends View {
     }
 
     public void setBrush(BrushSettings value) { if (settings != value) { settings = value; rebuildCache(); } }
-    public void refresh(){rebuildCache();}
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) { rebuildCache(); }
 
     private void rebuildCache() {

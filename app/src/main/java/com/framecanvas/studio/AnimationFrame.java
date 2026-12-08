@@ -43,14 +43,10 @@ public final class AnimationFrame {
     }
 
     public void setReference(Bitmap value) {
-        setReference(value,true);
-    }
-
-    public void setReference(Bitmap value,boolean createPreview) {
         if (reference != null && reference != value && !reference.isRecycled()) reference.recycle();
         FrameDiskCache.delete(referenceCache); referenceCache = null;
         gifSource = null; reference = value; referenceDirty = value != null; invalidatePreview();
-        if (value != null&&createPreview) preview = scaledPreview(value);
+        if (value != null) preview = scaledPreview(value);
     }
 
     public void setGifSource(GifFrameSource value) {
@@ -70,9 +66,7 @@ public final class AnimationFrame {
                 preview = scaledPreview(composite); composite.recycle(); cacheAndRelease();
             }
         }
-        Bitmap result=preview.copy(Bitmap.Config.RGB_565,false);
-        preview.recycle();preview=null;
-        return result;
+        return preview.copy(Bitmap.Config.RGB_565, false);
     }
 
     public boolean hasPreview() { return preview != null && !preview.isRecycled(); }

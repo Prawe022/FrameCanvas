@@ -10,8 +10,8 @@ android {
         applicationId 'com.framecanvas.studio'
         minSdk 26
         targetSdk 35
-        versionCode 91
-        versionName '0.48.43'
+        versionCode 50
+        versionName '0.50.0'
     }
 
     buildTypes {

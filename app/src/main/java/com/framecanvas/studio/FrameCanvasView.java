@@ -2,7 +2,6 @@ package com.framecanvas.studio;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
@@ -13,7 +12,6 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Region;
-import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.DashPathEffect;
 import android.util.AttributeSet;
@@ -39,7 +37,6 @@ public final class FrameCanvasView extends View {
 
     private final Paint bitmapPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint checkerPaint = new Paint();
-    private BitmapShader checkerShader;
     private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint cursorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final StampBrushEngine brushEngine = new StampBrushEngine();
@@ -56,11 +53,6 @@ public final class FrameCanvasView extends View {
     private float lastY;
     private float lastPressure = 1f;
     private boolean drawing;
-    private float strokeTravel;
-    private boolean lastStrokeWasTap;
-    private long lastStrokeEndMs;
-    private AnimationFrame lastStrokeFrame;
-    private int lastStrokeLayer = -1;
     private boolean transforming;
     private boolean onionSkin = true;
     private int onionPrevious = 2;
@@ -89,9 +81,6 @@ public final class FrameCanvasView extends View {
     private int cursorSampleColor = Color.WHITE;
     private int drawingToolType = MotionEvent.TOOL_TYPE_UNKNOWN;
     private boolean silkySmoothing;
-    private float smoothingStrength = 1.35f;
-    private Bitmap smoothingStrokeSnapshot;
-    private final List<SmoothPoint> smoothingStrokePoints = new ArrayList<>();
     private boolean allowFingerDrawing = true;
     private boolean fingerPanning;
     private GridMode gridMode = GridMode.NONE;
@@ -157,22 +146,11 @@ public final class FrameCanvasView extends View {
     public void selectDrawingBrush() { brushLibrary.selectDrawing();brushEngine.prepare(brush());invalidate(); }
     public void selectEraserBrush() { brushLibrary.selectEraser();brushEngine.prepare(brush());invalidate(); }
     public void addImportedBrush(BrushSettings brush) { brushLibrary.addAndSelect(brush);brushEngine.prepare(brush());invalidate(); }
-    public List<BrushSettings> customBrushes(){return brushLibrary.customPresets();}
-    public String nextCustomBrushName(){return brushLibrary.nextCustomName();}
-    public void addCustomBrush(BrushSettings brush){brushLibrary.addCustom(brush);brushEngine.prepare(brush());invalidate();}
-    public boolean deleteCustomBrush(String name){boolean ok=brushLibrary.deleteCustom(name);brushEngine.prepare(brush());invalidate();return ok;}
-    public boolean deleteCustomBrush(BrushSettings target){boolean ok=brushLibrary.deleteCustom(target);brushEngine.prepare(brush());invalidate();return ok;}
-    public void cancelTransientInput(){brushEngine.cancel();drawing=false;transforming=false;toolGesture=false;cursorVisible=false;if(smoothingStrokeSnapshot!=null&&!smoothingStrokeSnapshot.isRecycled())smoothingStrokeSnapshot.recycle();smoothingStrokeSnapshot=null;smoothingStrokePoints.clear();setEnabled(true);setClickable(true);requestFocus();invalidate();}
-    public boolean renameCustomBrush(String oldName,String newName){return brushLibrary.renameCustom(oldName,newName);}
+    public int installImportedBrushes(List<BrushSettings> brushes) throws Exception { int count=brushLibrary.installAllAndSelect(brushes);if(count>0)brushEngine.prepare(brush());invalidate();return count; }
     public void saveBrushSettings() { brushLibrary.saveCurrent(); }
-    public String exportBrushProjectState(){return brushLibrary.exportProjectState();}
-    public void importBrushProjectState(String value){brushLibrary.importProjectState(value);brushEngine.prepare(brush());invalidate();}
-    public void resetBrushProjectState(){brushLibrary.resetProjectState();brushEngine.prepare(brush());invalidate();}
     public void resetCurrentBrush() { brushLibrary.resetCurrent(); invalidate(); }
     public void setSilkySmoothing(boolean enabled) { silkySmoothing = enabled; brushEngine.setSilky(enabled); }
     public boolean isSilkySmoothing() { return silkySmoothing; }
-    public void setSmoothingStrength(float value){smoothingStrength=Math.max(0f,Math.min(3f,value));}
-    public float smoothingStrength(){return smoothingStrength;}
     public boolean isDrawing() { return drawing; }
     public void setShapeType(ShapeType type) { shapeType = type; }
     public ShapeType shapeType() { return shapeType; }
@@ -316,7 +294,6 @@ public final class FrameCanvasView extends View {
 
     public void setOnionSkin(boolean enabled) { onionSkin = enabled; invalidate(); }
     public boolean isOnionSkin() { return onionSkin; }
-    public int onionPrevious(){return onionPrevious;} public int onionNext(){return onionNext;} public int onionAlpha(){return onionAlpha;} public int referenceAlpha(){return referenceAlpha;}
     public void setOnionRange(int previous, int next) {
         onionPrevious = Math.max(0, Math.min(5, previous));
         onionNext = Math.max(0, Math.min(5, next));
@@ -455,11 +432,18 @@ public final class FrameCanvasView extends View {
     private void drawCanvasBackdrop(Canvas canvas) {
         framePaint.setStyle(Paint.Style.FILL);
         framePaint.setColor(Color.WHITE);
-        if(!drawing) framePaint.setShadowLayer(22f / Math.max(0.25f, userScale), 0f, 8f / Math.max(0.25f, userScale), Color.argb(150, 0, 0, 0));
+        framePaint.setShadowLayer(22f / Math.max(0.25f, userScale), 0f, 8f / Math.max(0.25f, userScale), Color.argb(150, 0, 0, 0));
         canvas.drawRect(0, 0, canvasWidth(), canvasHeight(), framePaint);
         framePaint.clearShadowLayer();
-        if(checkerShader==null){Bitmap tile=Bitmap.createBitmap(64,64,Bitmap.Config.RGB_565);Canvas tc=new Canvas(tile);Paint tp=new Paint();tp.setColor(Color.rgb(250,250,252));tc.drawRect(0,0,64,64,tp);tp.setColor(Color.rgb(237,238,242));tc.drawRect(32,0,64,32,tp);tc.drawRect(0,32,32,64,tp);checkerShader=new BitmapShader(tile,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT);}
-        checkerPaint.setStyle(Paint.Style.FILL);checkerPaint.setShader(checkerShader);canvas.drawRect(0,0,canvasWidth(),canvasHeight(),checkerPaint);checkerPaint.setShader(null);
+        int cell = 32;
+        checkerPaint.setStyle(Paint.Style.FILL);
+        for (int y = 0; y < canvasHeight(); y += cell) {
+            for (int x = 0; x < canvasWidth(); x += cell) {
+                checkerPaint.setColor((((x / cell) + (y / cell)) & 1) == 0
+                        ? Color.rgb(250, 250, 252) : Color.rgb(237, 238, 242));
+                canvas.drawRect(x, y, Math.min(x + cell, canvasWidth()), Math.min(y + cell, canvasHeight()), checkerPaint);
+            }
+        }
         framePaint.setStyle(Paint.Style.STROKE);
         framePaint.setStrokeWidth(2f / Math.max(0.25f, userScale));
         framePaint.setColor(Color.argb(180, 255, 255, 255));
@@ -552,14 +536,8 @@ public final class FrameCanvasView extends View {
                     return inside;
                 }
                 if (!inside || current.currentLayer().locked || !current.currentLayer().visible) return false;
-                long now = System.currentTimeMillis();
-                boolean mergeRapidDots = lastStrokeWasTap && now - lastStrokeEndMs < 450
-                        && lastStrokeFrame == current && lastStrokeLayer == current.selectedLayer;
-                if (!mergeRapidDots) current.checkpoint();
+                current.checkpoint();
                 drawing = true;
-                strokeTravel = 0f;
-                smoothingStrokePoints.clear();
-                if(silkySmoothing){if(smoothingStrokeSnapshot!=null&&!smoothingStrokeSnapshot.isRecycled())smoothingStrokeSnapshot.recycle();smoothingStrokeSnapshot=current.currentLayer().bitmap().copy(Bitmap.Config.ARGB_8888,true);smoothingStrokePoints.add(new SmoothPoint(x,y,event.getPressure()));}
                 drawingToolType = event.getToolType(0);
                 lastX = x;
                 lastY = y;
@@ -574,23 +552,19 @@ public final class FrameCanvasView extends View {
                     return true;
                 }
                 if (!drawing) return false;
-                strokeTravel += (float)Math.hypot(x-lastX,y-lastY);
                 int history = event.getHistorySize();
-                int historyStride = Math.max(1, (history + 3) / 4);
-                for (int i = historyStride - 1; i < history; i += historyStride) {
+                for (int i = 0; i < history; i++) {
                     float[] old = {event.getHistoricalX(i), event.getHistoricalY(i)};
                     viewToCanvas.mapPoints(old);
                     brushEngine.move(old[0],old[1],event.getHistoricalPressure(i),event.getHistoricalAxisValue(MotionEvent.AXIS_TILT,i),event.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION,i));
                     lastX = old[0];
                     lastY = old[1];
                     lastPressure = event.getHistoricalPressure(i);
-                    if(silkySmoothing)addSmoothingPoint(old[0],old[1],event.getHistoricalPressure(i));
                 }
                 brushEngine.move(x,y,event.getPressure(),event.getAxisValue(MotionEvent.AXIS_TILT),event.getAxisValue(MotionEvent.AXIS_ORIENTATION));
                 lastX = x;
                 lastY = y;
                 lastPressure = event.getPressure();
-                if(silkySmoothing)addSmoothingPoint(x,y,event.getPressure());
                 postInvalidateOnAnimation();
                 return true;
             case MotionEvent.ACTION_UP:
@@ -599,7 +573,7 @@ public final class FrameCanvasView extends View {
                     if (inside && listener != null) listener.onColorSampled(sampleColor((int) x, (int) y), true);
                     return true;
                 }
-                if (drawing) { if(silkySmoothing)addSmoothingPoint(x,y,event.getPressure());finishStroke(true); return true; }
+                if (drawing) { finishStroke(true); return true; }
                 break;
         }
         return true;
@@ -913,29 +887,12 @@ public final class FrameCanvasView extends View {
 
     private void finishStroke(boolean notify) {
         brushEngine.end(lastX, lastY, lastPressure);
-        if(silkySmoothing&&smoothingStrokeSnapshot!=null&&smoothingStrokePoints.size()>=3)redrawSmoothedStroke();
-        if(smoothingStrokeSnapshot!=null&&!smoothingStrokeSnapshot.isRecycled())smoothingStrokeSnapshot.recycle();smoothingStrokeSnapshot=null;smoothingStrokePoints.clear();
         drawing = false;
-        lastStrokeWasTap = strokeTravel < Math.max(2f, brush().size * .12f);
-        lastStrokeEndMs = System.currentTimeMillis();
-        lastStrokeFrame = current;
-        lastStrokeLayer = current.selectedLayer;
         lastDrawnFrame = current;
         current.invalidatePreview();
         if (notify && listener != null) listener.onStrokeFinished();
         invalidate();
     }
-
-    private void addSmoothingPoint(float x,float y,float p){float pressure=p>.01f?p:.68f;if(!smoothingStrokePoints.isEmpty()){SmoothPoint last=smoothingStrokePoints.get(smoothingStrokePoints.size()-1);if(Math.hypot(x-last.x,y-last.y)<Math.max(.45f,brush().size*.035f))return;}smoothingStrokePoints.add(new SmoothPoint(x,y,pressure));}
-    private void redrawSmoothedStroke(){List<SmoothPoint> corrected=smoothPath(smoothingStrokePoints,smoothingStrength,brush().size);if(corrected.size()<2)return;Bitmap bitmap=current.currentLayer().editBitmap();bitmap.eraseColor(Color.TRANSPARENT);new Canvas(bitmap).drawBitmap(smoothingStrokeSnapshot,0,0,null);brushEngine.setSilky(false);SmoothPoint first=corrected.get(0);brushEngine.begin(new Canvas(bitmap),brush(),first.x,first.y,first.p);for(int i=1;i<corrected.size();i++){SmoothPoint q=corrected.get(i);brushEngine.move(q.x,q.y,q.p);}SmoothPoint last=corrected.get(corrected.size()-1);brushEngine.end(last.x,last.y,last.p);brushEngine.setSilky(true);}
-    private static List<SmoothPoint> smoothPath(List<SmoothPoint> input,float strength,float brushSize){float level=Math.max(0f,Math.min(3f,strength))/3f;if(input.size()<3||level<=.001f)return new ArrayList<>(input);List<SmoothPoint> a=filterNear(input,.75f+level*(4.5f+brushSize*.055f));if(a.size()<3)return a;a=resample(a,Math.max(.8f,1.15f+level*2.25f));a=relax(a,1+Math.round(level*11f),.25f+level*.64f,1+(int)(level*4f));List<SmoothPoint> fallback=a;a=rdp(a,.35f+level*7.5f+level*brushSize*.18f);if(a.size()<3&&fallback.size()>=3){SmoothPoint start=fallback.get(0),end=fallback.get(fallback.size()-1),best=fallback.get(1);float distance=-1;for(int i=1;i<fallback.size()-1;i++){float d=segmentDistance(fallback.get(i),start,end);if(d>distance){distance=d;best=fallback.get(i);}}a=new ArrayList<>();a.add(start);a.add(best);a.add(end);}a=chaikin(a,2+Math.round(level*6f),.16f+level*.13f);a=relax(a,1+Math.round(level*4f),.18f+level*.38f,1+(int)(level*2f));return resample(a,Math.max(.42f,brushSize*(.082f-level*.032f)));}
-    private static List<SmoothPoint> filterNear(List<SmoothPoint> p,float min){List<SmoothPoint> out=new ArrayList<>();out.add(p.get(0));for(int i=1;i<p.size()-1;i++)if(distance(out.get(out.size()-1),p.get(i))>=min)out.add(p.get(i));SmoothPoint end=p.get(p.size()-1);if(distance(out.get(out.size()-1),end)>.01f)out.add(end);else out.set(out.size()-1,end);return out;}
-    private static List<SmoothPoint> resample(List<SmoothPoint> p,float spacing){if(p.size()<2)return new ArrayList<>(p);List<SmoothPoint> out=new ArrayList<>();out.add(p.get(0));float accumulated=0;SmoothPoint previous=p.get(0);for(int i=1;i<p.size();i++){SmoothPoint end=p.get(i),start=previous;float length=distance(start,end);while(length>1e-5f&&accumulated+length>=spacing){float t=(spacing-accumulated)/length;SmoothPoint n=lerp(start,end,t);out.add(n);start=n;length=distance(start,end);accumulated=0;if(out.size()>2400)return out;}accumulated+=length;previous=end;}SmoothPoint end=p.get(p.size()-1);if(distance(out.get(out.size()-1),end)>.1f)out.add(end);return out;}
-    private static List<SmoothPoint> relax(List<SmoothPoint> p,int passes,float alpha,int radius){List<SmoothPoint> result=new ArrayList<>(p);for(int pass=0;pass<passes&&result.size()>2;pass++){List<SmoothPoint> source=result;result=new ArrayList<>();result.add(source.get(0));for(int i=1;i<source.size()-1;i++){int begin=Math.max(0,i-radius),end=Math.min(source.size()-1,i+radius);float x=0,y=0,pr=0;for(int j=begin;j<=end;j++){x+=source.get(j).x;y+=source.get(j).y;pr+=source.get(j).p;}float count=end-begin+1;SmoothPoint q=source.get(i);result.add(new SmoothPoint(q.x*(1-alpha)+x/count*alpha,q.y*(1-alpha)+y/count*alpha,q.p*(1-alpha)+pr/count*alpha));}result.add(source.get(source.size()-1));}return result;}
-    private static List<SmoothPoint> chaikin(List<SmoothPoint> p,int iterations,float ratio){List<SmoothPoint> result=new ArrayList<>(p);iterations=Math.min(iterations,6);for(int pass=0;pass<iterations&&result.size()>2;pass++){List<SmoothPoint> source=result;result=new ArrayList<>();result.add(source.get(0));for(int i=0;i<source.size()-1;i++){SmoothPoint a=source.get(i),b=source.get(i+1);result.add(lerp(a,b,ratio));result.add(lerp(a,b,1-ratio));if(result.size()>1800)break;}result.add(source.get(source.size()-1));}return result;}
-    private static List<SmoothPoint> rdp(List<SmoothPoint> p,float epsilon){if(p.size()<=2)return new ArrayList<>(p);float max=0;int index=0;for(int i=1;i<p.size()-1;i++){float d=segmentDistance(p.get(i),p.get(0),p.get(p.size()-1));if(d>max){max=d;index=i;}}if(max<=epsilon){List<SmoothPoint> out=new ArrayList<>();out.add(p.get(0));out.add(p.get(p.size()-1));return out;}List<SmoothPoint> left=rdp(new ArrayList<>(p.subList(0,index+1)),epsilon),right=rdp(new ArrayList<>(p.subList(index,p.size())),epsilon);left.remove(left.size()-1);left.addAll(right);return left;}
-    private static float segmentDistance(SmoothPoint p,SmoothPoint a,SmoothPoint b){float dx=b.x-a.x,dy=b.y-a.y,l=dx*dx+dy*dy;if(l<1e-7f)return distance(p,a);float t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/l)),x=a.x+dx*t,y=a.y+dy*t;return(float)Math.hypot(p.x-x,p.y-y);}
-    private static float distance(SmoothPoint a,SmoothPoint b){return(float)Math.hypot(a.x-b.x,a.y-b.y);}private static SmoothPoint lerp(SmoothPoint a,SmoothPoint b,float t){return new SmoothPoint(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.p+(b.p-a.p)*t);}private static final class SmoothPoint{final float x,y,p;SmoothPoint(float x,float y,float p){this.x=x;this.y=y;this.p=p;}}
 
     private int sampleColor(int x, int y) {
         x = Math.max(0, Math.min(canvasWidth() - 1, x));
