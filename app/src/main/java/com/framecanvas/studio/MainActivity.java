@@ -1360,7 +1360,7 @@ public final class MainActivity extends Activity {
     }
 
     private static final class MediaImportOptions {
-        int width, height, fps, sourceWidth, sourceHeight, sourceFps, sourceFrames, durationMs;
+        int width, height, fps, sourceWidth, sourceHeight, sourceFps, sourceFrames, durationMs, sourceRotation;
     }
 
     private void prepareMediaImport(Uri uri, boolean gif) {
@@ -1375,7 +1375,21 @@ public final class MainActivity extends Activity {
                     GifTimeline timeline=GifTimeline.parse(data);info.sourceWidth=movie.width();info.sourceHeight=movie.height();info.durationMs=Math.max(1,movie.duration());info.sourceFrames=Math.max(1,timeline.timesMs.length);info.sourceFps=Math.max(1,Math.round(info.sourceFrames*1000f/info.durationMs));
                 } else {
                     MediaMetadataRetriever retriever=new MediaMetadataRetriever();
-                    try(ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(uri,"r")){retriever.setDataSource(fd.getFileDescriptor());info.sourceWidth=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));info.sourceHeight=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));info.durationMs=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));String count=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT);String rate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE);info.sourceFrames=count==null?Math.max(1,Math.round(info.durationMs/1000f*30)):Math.max(1,Integer.parseInt(count));info.sourceFps=rate==null?Math.max(1,Math.round(info.sourceFrames*1000f/info.durationMs)):Math.max(1,Math.round(Float.parseFloat(rate)));}finally{retriever.release();}
+                    try(ParcelFileDescriptor fd=getContentResolver().openFileDescriptor(uri,"r")){
+                        if(fd==null)throw new IllegalStateException("无法读取视频");
+                        retriever.setDataSource(fd.getFileDescriptor());
+                        info.sourceWidth=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                        info.sourceHeight=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                        String rotationValue=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+                        int rotation=rotationValue==null?0:Integer.parseInt(rotationValue);
+                        info.sourceRotation=rotation;
+                        if(rotation==90||rotation==270){int swap=info.sourceWidth;info.sourceWidth=info.sourceHeight;info.sourceHeight=swap;}
+                        info.durationMs=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+                        String count=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT);
+                        String rate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE);
+                        info.sourceFrames=count==null?Math.max(1,Math.round(info.durationMs/1000f*30)):Math.max(1,Integer.parseInt(count));
+                        info.sourceFps=rate==null?Math.max(1,Math.round(info.sourceFrames*1000f/info.durationMs)):Math.max(1,Math.round(Float.parseFloat(rate)));
+                    }finally{retriever.release();}
                 }
                 info.width=info.sourceWidth;info.height=info.sourceHeight;info.fps=Math.min(60,info.sourceFps);
                 runOnUiThread(()->{setBusy(false,null);showMediaImportOptions(uri,gif,info);});
@@ -1386,13 +1400,48 @@ public final class MainActivity extends Activity {
     private void showMediaImportOptions(Uri uri, boolean gif, MediaImportOptions info) {
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(LinearLayout.VERTICAL);panel.setPadding(dp(20),dp(6),dp(20),0);
         TextView source=text("原始："+info.sourceWidth+" × "+info.sourceHeight+" · "+info.sourceFps+" FPS · "+info.sourceFrames+" 帧",14,TEXT);panel.addView(source);
-        Spinner preset=new Spinner(this);String[] presets={"保持原始分辨率","1920 × 1080","1280 × 720","960 × 540","720 × 720","自定义分辨率"};preset.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,presets));panel.addView(preset);
+        int[][] automaticSizes={
+                {info.sourceWidth,info.sourceHeight},
+                mediaResolutionForShortEdge(info.sourceWidth,info.sourceHeight,1080),
+                mediaResolutionForShortEdge(info.sourceWidth,info.sourceHeight,720),
+                mediaResolutionForShortEdge(info.sourceWidth,info.sourceHeight,360)
+        };
+        Spinner preset=new Spinner(this);String[] presets={
+                "保持原始分辨率",
+                automaticPresetLabel("1080p",automaticSizes[1],info),
+                automaticPresetLabel("720p",automaticSizes[2],info),
+                automaticPresetLabel("360p",automaticSizes[3],info),
+                "自定义分辨率"
+        };preset.setAdapter(new android.widget.ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,presets));panel.addView(preset);
         EditText width=numberInput("宽度",String.valueOf(info.width)),height=numberInput("高度",String.valueOf(info.height)),rate=numberInput("帧率",String.valueOf(info.fps));panel.addView(width);panel.addView(height);panel.addView(rate);
         TextView result=text("",14,ACCENT);panel.addView(result);
-        Runnable refresh=()->{try{int w=Integer.parseInt(width.getText().toString()),h=Integer.parseInt(height.getText().toString()),f=Math.max(1,Integer.parseInt(rate.getText().toString()));int count=Math.max(1,(int)Math.ceil(info.durationMs*f/1000d));result.setText("导入后："+w+" × "+h+" · "+f+" FPS · "+count+" 帧"+(w!=info.sourceWidth||h!=info.sourceHeight||f!=info.sourceFps?"（压缩/转换）":"（保持原始）"));}catch(Exception ignored){result.setText("请输入有效参数");}};
+        Runnable refresh=()->{try{int w=Integer.parseInt(width.getText().toString()),h=Integer.parseInt(height.getText().toString()),f=Math.max(1,Integer.parseInt(rate.getText().toString()));int count=Math.max(1,(int)Math.ceil(info.durationMs*f/1000d));boolean original=w==info.sourceWidth&&h==info.sourceHeight&&f==info.sourceFps;boolean sameRatio=hasMatchingAspectRatio(w,h,info.sourceWidth,info.sourceHeight);String note=original?"（保持原始）":sameRatio?"（保持原比例，无拉伸）":"（等比适配，不拉伸）";result.setText("导入后："+w+" × "+h+" · "+f+" FPS · "+count+" 帧"+note);}catch(Exception ignored){result.setText("请输入有效参数");}};
         android.text.TextWatcher watcher=new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){refresh.run();}public void afterTextChanged(android.text.Editable e){}};width.addTextChangedListener(watcher);height.addTextChangedListener(watcher);rate.addTextChangedListener(watcher);
-        preset.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{int[][] sizes={{info.sourceWidth,info.sourceHeight},{1920,1080},{1280,720},{960,540},{720,720}};if(p<sizes.length){width.setText(String.valueOf(sizes[p][0]));height.setText(String.valueOf(sizes[p][1]));}refresh.run();}));refresh.run();
+        preset.setOnItemSelectedListener(new SimpleItemSelectedListener(p->{if(p<automaticSizes.length){width.setText(String.valueOf(automaticSizes[p][0]));height.setText(String.valueOf(automaticSizes[p][1]));}refresh.run();}));refresh.run();
         new AlertDialog.Builder(this).setTitle(timelineTrackImportPending?"插入素材到当前轨道":"导入素材设置").setView(panel).setNegativeButton("取消",(d,w)->cancelMediaImport()).setPositiveButton("开始导入",(d,w)->{try{info.width=Integer.parseInt(width.getText().toString());info.height=Integer.parseInt(height.getText().toString());info.fps=Integer.parseInt(rate.getText().toString());long targetFrames=(long)Math.ceil(info.durationMs*info.fps/1000d);if(info.width<64||info.height<64||info.width>4096||info.height>4096||info.fps<1||info.fps>60)throw new Exception();if(targetFrames>10000){toast("当前设置将生成 "+targetFrames+" 帧，请降低帧率到 10000 帧以内");return;}if(gif)importGif(uri,info);else importVideo(uri,info);}catch(Exception e){cancelMediaImport();toast("请输入有效分辨率和 1–60 FPS");}}).show();
+    }
+
+    private static int[] mediaResolutionForShortEdge(int sourceWidth,int sourceHeight,int targetShortEdge){
+        int safeWidth=Math.max(2,sourceWidth),safeHeight=Math.max(2,sourceHeight);
+        float scale=Math.min(1f,targetShortEdge/(float)Math.min(safeWidth,safeHeight));
+        scale=Math.min(scale,4096f/Math.max(safeWidth,safeHeight));
+        return new int[]{evenMediaDimension(safeWidth*scale),evenMediaDimension(safeHeight*scale)};
+    }
+
+    private static int evenMediaDimension(float value){
+        int rounded=Math.max(2,Math.round(value));
+        return (rounded&1)==0?rounded:Math.max(2,rounded-1);
+    }
+
+    private static String automaticPresetLabel(String tier,int[] size,MediaImportOptions info){
+        String suffix=size[0]==info.sourceWidth&&size[1]==info.sourceHeight?"（不放大）":"";
+        return "自动 "+tier+" · "+size[0]+" × "+size[1]+suffix;
+    }
+
+    private static boolean hasMatchingAspectRatio(int width,int height,int sourceWidth,int sourceHeight){
+        if(width<=0||height<=0||sourceWidth<=0||sourceHeight<=0)return false;
+        double ratio=width/(double)height,sourceRatio=sourceWidth/(double)sourceHeight;
+        return Math.abs(ratio-sourceRatio)/sourceRatio<0.003d;
     }
 
     private void cancelMediaImport(){timelineTrackImportPending=false;if(newProjectImportResetPending){newProjectImportResetPending=false;pendingManagedImportName=null;showProjectBrowser();}}
@@ -1450,8 +1499,10 @@ public final class MainActivity extends Activity {
                     long timeUs = Math.min(durationMs * 1000L - 1, (long) i * durationMs * 1000L / count);
                     Bitmap source;try{source=i==0?first:retriever.getFrameAtTime(Math.max(0,timeUs),MediaMetadataRetriever.OPTION_CLOSEST);}catch(RuntimeException decodeError){continue;}
                     if (source == null) continue;
-                    Bitmap scaled = Bitmap.createScaledBitmap(source, width, height, true);
-                    Bitmap reference=scaled;if(scaled!=source)source.recycle();
+                    Bitmap oriented=orientVideoFrame(source,options);
+                    if(oriented!=source)source.recycle();
+                    Bitmap scaled = scaleBitmapToFit(oriented, width, height);
+                    Bitmap reference=scaled;if(scaled!=oriented)oriented.recycle();
                     AnimationFrame frame = new AnimationFrame(width, height);
                     frame.durationMs = Math.max(10,Math.round(1000f/options.fps)); frame.setReference(reference,false); frame.cacheAndRelease(); imported.add(frame);
                     if (i % Math.max(1, count / 50) == 0) updateImportProgress("正在导入全部视频帧", 5 + i * 90 / count);
@@ -1461,6 +1512,28 @@ public final class MainActivity extends Activity {
             } catch (Exception e) { ProjectIO.recycle(imported); runOnUiThread(() -> failBusy("视频导入失败：" + safeMessage(e))); }
             finally { try { retriever.release(); } catch (Exception ignored) { } }
         }, "video-import").start();
+    }
+
+    private static Bitmap scaleBitmapToFit(Bitmap source,int width,int height){
+        if(source.getWidth()==width&&source.getHeight()==height)return source;
+        Bitmap output=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(output);
+        canvas.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);
+        float scale=Math.min(width/(float)source.getWidth(),height/(float)source.getHeight());
+        float drawnWidth=source.getWidth()*scale,drawnHeight=source.getHeight()*scale;
+        android.graphics.RectF target=new android.graphics.RectF((width-drawnWidth)/2f,(height-drawnHeight)/2f,(width+drawnWidth)/2f,(height+drawnHeight)/2f);
+        Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG|Paint.DITHER_FLAG);
+        canvas.drawBitmap(source,null,target,paint);
+        return output;
+    }
+
+    private static Bitmap orientVideoFrame(Bitmap source,MediaImportOptions options){
+        boolean sourcePortrait=source.getHeight()>source.getWidth();
+        boolean expectedPortrait=options.sourceHeight>options.sourceWidth;
+        if(sourcePortrait==expectedPortrait||options.sourceWidth==options.sourceHeight)return source;
+        int rotation=options.sourceRotation==270?270:90;
+        android.graphics.Matrix matrix=new android.graphics.Matrix();matrix.postRotate(rotation);
+        return Bitmap.createBitmap(source,0,0,source.getWidth(),source.getHeight(),matrix,true);
     }
 
     private void acceptImported(List<AnimationFrame> imported, String message) {
