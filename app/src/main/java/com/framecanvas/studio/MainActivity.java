@@ -82,6 +82,8 @@ public final class MainActivity extends Activity {
     private FrameCanvasView canvasView;
     private LinearLayout timelineStrip;
     private HorizontalScrollView timelineScroll;
+    private SeekBar timelineScrollBar;
+    private boolean syncingTimelineScroll;
     private final ExecutorService thumbnailExecutor = Executors.newSingleThreadExecutor();
     private volatile int thumbnailGeneration;
     private LinearLayout layerList;
@@ -795,7 +797,7 @@ public final class MainActivity extends Activity {
         area.setPadding(dp(8), dp(6), dp(8), dp(6));
         area.setBackgroundColor(Color.rgb(20, 22, 30));
         GridLayout actions = new GridLayout(this);
-        actions.setColumnCount(3);
+        actions.setColumnCount(4);
         addTimelineAction(actions, "+ 空白", v -> { recordGlobalChange(); canvasView.addBlankFrame(defaultDuration()); loopEnd++; refreshTimeline(); scheduleAutosave(); });
         addTimelineAction(actions, "绘画→下帧", v -> copyDrawingToNext());
         addTimelineAction(actions, "删除", v -> { recordGlobalChange(); canvasView.deleteCurrentFrame(); clampLoop(); refreshTimeline(); scheduleAutosave(); });
@@ -809,20 +811,26 @@ public final class MainActivity extends Activity {
         addTimelineAction(actions, "+ 新轨道", v -> addTimelineTrack());
         addTimelineAction(actions, "导入轨道素材", v -> showTrackImportChoice());
         area.addView(actions, new LinearLayout.LayoutParams(dp(376), ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout timelineArea=new LinearLayout(this);timelineArea.setOrientation(LinearLayout.VERTICAL);
+        timelineScrollBar=new SeekBar(this);timelineScrollBar.setMax(1);timelineScrollBar.setProgress(0);
+        timelineScrollBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar b){}public void onStopTrackingTouch(SeekBar b){}public void onProgressChanged(SeekBar b,int progress,boolean fromUser){if(fromUser&&timelineScroll!=null){syncingTimelineScroll=true;timelineScroll.scrollTo(progress,0);syncingTimelineScroll=false;}}});
+        timelineArea.addView(timelineScrollBar,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(26)));
         timelineScroll = new HorizontalScrollView(this);
         timelineScroll.setFillViewport(true);
+        if(Build.VERSION.SDK_INT>=23)timelineScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{if(!syncingTimelineScroll&&timelineScrollBar!=null)timelineScrollBar.setProgress(Math.min(timelineScrollBar.getMax(),x));});
         timelineStrip = new LinearLayout(this);
         timelineStrip.setOrientation(LinearLayout.HORIZONTAL);
         timelineStrip.setGravity(Gravity.CENTER_VERTICAL);
         timelineScroll.addView(timelineStrip);
-        area.addView(timelineScroll, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        timelineArea.addView(timelineScroll,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f));
+        area.addView(timelineArea, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return area;
     }
 
     private Button addTimelineAction(GridLayout grid, String label, View.OnClickListener listener) {
         Button button = miniButton(label);
         button.setOnClickListener(listener);
-        button.setOnTouchListener((v,e)->{ViewParent p=v.getParent();if(p!=null)p.requestDisallowInterceptTouchEvent(e.getActionMasked()!=MotionEvent.ACTION_UP&&e.getActionMasked()!=MotionEvent.ACTION_CANCEL);return false;});
+        button.setOnTouchListener((v,e)->{if(e.getActionMasked()==MotionEvent.ACTION_DOWN){v.setBackground(makeRounded(ACCENT,8));v.animate().scaleX(.96f).scaleY(.96f).setDuration(35).start();}else if(e.getActionMasked()==MotionEvent.ACTION_UP||e.getActionMasked()==MotionEvent.ACTION_CANCEL){v.setBackground(makeRounded(v==activeTrackButton?ACCENT:PANEL_2,8));v.animate().scaleX(1f).scaleY(1f).setDuration(45).start();}return false;});
         GridLayout.LayoutParams params = new GridLayout.LayoutParams();
         params.width = dp(90); params.height = dp(42); params.setMargins(dp(2), dp(2), dp(2), dp(2));
         grid.addView(button, params);
@@ -940,20 +948,23 @@ public final class MainActivity extends Activity {
             AnimationFrame frame = frames.get(i);
             if (frame.hasPreview()) thumb.setImageBitmap(makeThumbnail(frame));
             else { thumb.setBackgroundColor(Color.rgb(45, 49, 62)); queueThumbnail(frame, index, generation); }
-            item.addView(thumb, new LinearLayout.LayoutParams(dp(106), dp(82)));
+            item.addView(thumb, new LinearLayout.LayoutParams(dp(106), dp(68)));
             TextView number = text((i + 1) + " · " + frames.get(i).durationMs + "ms", 11, TEXT);
             number.setGravity(Gravity.CENTER);
             item.addView(number, new LinearLayout.LayoutParams(dp(106), dp(30)));
             item.setOnClickListener(v -> selectFrame(index));
             item.setOnLongClickListener(v -> { selectFrame(index); showDurationDialog(); return true; });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(118), dp(126));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(118), dp(112));
             params.setMargins(dp(3), 0, dp(3), 0);
             timelineStrip.addView(item, params);
             timelineItems.add(item);
         }
         clampLoop(); updateTimelineSelection(); refreshLayers();
         updateActiveTrackButton();
+        updateTimelineScrollRange();
     }
+
+    private void updateTimelineScrollRange(){if(timelineScroll==null||timelineScrollBar==null||timelineStrip==null)return;timelineScroll.post(()->{int max=Math.max(0,timelineStrip.getWidth()-timelineScroll.getWidth());timelineScrollBar.setMax(Math.max(1,max));timelineScrollBar.setProgress(Math.min(max,timelineScroll.getScrollX()));timelineScrollBar.setEnabled(max>0);});}
 
     private void queueThumbnail(AnimationFrame frame, int index, int generation) {
         thumbnailExecutor.execute(() -> {
@@ -1667,7 +1678,7 @@ public final class MainActivity extends Activity {
         Button button = new Button(this);
         button.setText(label); button.setTextColor(TEXT); button.setTextSize(11); button.setAllCaps(false);
         button.setPadding(dp(4), 0, dp(4), 0); button.setBackground(makeRounded(Color.rgb(49, 53, 68), 8));
-        button.setOnTouchListener((v, event) -> { ViewParent parent=v.getParent();if(parent!=null)parent.requestDisallowInterceptTouchEvent(event.getActionMasked()!=MotionEvent.ACTION_UP&&event.getActionMasked()!=MotionEvent.ACTION_CANCEL);if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) { v.animate().scaleX(.97f).scaleY(.97f).setDuration(35).start(); v.setAlpha(.82f); } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP || event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) { v.animate().scaleX(1f).scaleY(1f).setDuration(45).start(); v.setAlpha(1f); } return false; });
+        button.setOnTouchListener((v, event) -> { if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) { v.animate().scaleX(.97f).scaleY(.97f).setDuration(35).start(); v.setAlpha(.82f); } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP || event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) { v.animate().scaleX(1f).scaleY(1f).setDuration(45).start(); v.setAlpha(1f); } return false; });
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(74), dp(32));
         params.setMargins(dp(2), 0, dp(2), 0); button.setLayoutParams(params); return button;
     }
