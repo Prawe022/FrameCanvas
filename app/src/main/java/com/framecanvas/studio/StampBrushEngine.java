@@ -113,7 +113,8 @@ public final class StampBrushEngine {
         if(isPixelBrush()){float cell=10f,cx=(float)Math.floor(x/cell)*cell,cy=(float)Math.floor(y/cell)*cell,side=Math.max(cell,Math.round(diameter/cell)*cell);paint.setAntiAlias(false);paint.setFilterBitmap(false);target.drawRect(cx-side*.5f,cy-side*.5f,cx+side*.5f,cy+side*.5f,paint);return;}
         float rotation=settings.angle+pathAngle*settings.followStroke+(float)Math.toDegrees(orientation)*settings.tiltInfluence+(random.nextFloat()*2f-1f)*180f*settings.rotationJitter;float halfW=diameter*.5f,tiltStretch=1f+Math.max(0f,tilt)*settings.tiltInfluence*.45f,halfH=halfW*Math.max(.08f,Math.min(1f,settings.roundness))/tiltStretch;
         int variant;if(settings.grainMode==BrushSettings.GrainMode.TEXTURIZED){float scale=Math.max(.15f,settings.grainScale)*32f;variant=(Math.abs((int)Math.floor(x/scale)*31+(int)Math.floor(y/scale)*17))&(VARIANTS-1);}else variant=(stampIndex++)&(VARIANTS-1);
-        target.save();target.translate(x,y);target.rotate(rotation);destination.set(-halfW,-halfH,halfW,halfH);target.drawBitmap(tips[variant],null,destination,paint);target.restore();
+        if(Math.abs(rotation)<.001f){destination.set(x-halfW,y-halfH,x+halfW,y+halfH);target.drawBitmap(tips[variant],null,destination,paint);}
+        else{target.save();target.translate(x,y);target.rotate(rotation);destination.set(-halfW,-halfH,halfW,halfH);target.drawBitmap(tips[variant],null,destination,paint);target.restore();}
     }
 
     private void configurePaint(){paint.reset();paint.setAntiAlias(true);paint.setDither(true);paint.setFilterBitmap(true);if(settings.type==BrushSettings.Type.ERASER)paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_OUT));else paint.setColorFilter(new PorterDuffColorFilter(settings.color,PorterDuff.Mode.SRC_IN));}

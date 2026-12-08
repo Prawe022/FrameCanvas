@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
     private Button toolBrushButton;
     private Button toolEraserButton;
     private Button toolPickerButton;
-    private Button toolFillButton, toolShapeButton, toolSelectButton, toolTextButton, toolGuideButton, toolPenButton, toolSmoothButton;
+    private Button toolFillButton, toolShapeButton, toolSelectButton, toolTextButton, toolGuideButton, toolPenButton, toolSmoothButton, toolImageButton;
     private Button fingerModeButton;
     private FrameLayout inspectorContent;
     private View inspectorView;
@@ -188,7 +188,7 @@ public final class MainActivity extends Activity {
         crashLogFile=new File(getFilesDir(),"last_crash.txt");
         Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
-            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.0");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
+            try(java.io.PrintWriter writer=new java.io.PrintWriter(new FileOutputStream(crashLogFile))){writer.println("FrameCanvas 0.48.42.1");writer.println(thread.getName());error.printStackTrace(writer);}catch(Throwable ignored){}
             if(previous!=null)previous.uncaughtException(thread,error);
         });
     }
@@ -326,6 +326,8 @@ public final class MainActivity extends Activity {
         Button save=toolbarButton("保存",StudioIconDrawable.Icon.SAVE,StudioDesign.ButtonKind.PRIMARY);save.setOnClickListener(v->saveManagedProjectCommand());commands.addView(save);
         commands.addView(toolbarDivider());
         addTopCommand(commands, "复制下帧",StudioIconDrawable.Icon.COPY, v -> copyDrawingToNext());
+        addTopCommand(commands, "复制画面",StudioIconDrawable.Icon.COPY, v -> copyFrameToClipboard());
+        addTopCommand(commands, "粘贴画面",StudioIconDrawable.Icon.IMPORT, v -> pasteFrameAfterCurrent());
         addTopCommand(commands, "最后绘制",StudioIconDrawable.Icon.LAST, v -> {
             if (canvasView.goToLastDrawnFrame()) { refreshTimeline(); canvasView.invalidate(); }
             else toast("还没有绘制记录");
@@ -427,10 +429,10 @@ public final class MainActivity extends Activity {
         toolGuideButton = railButton("辅助线",StudioIconDrawable.Icon.GRID); toolGuideButton.setOnClickListener(v -> showGridPanel());
         toolPenButton = railButton("钢笔",StudioIconDrawable.Icon.PEN); toolPenButton.setOnClickListener(v -> showPenPanel());
         toolSmoothButton = railButton("平滑",StudioIconDrawable.Icon.SMOOTH); toolSmoothButton.setOnClickListener(v -> showSmoothingPanel());
-        Button insertImage = railButton("插图",StudioIconDrawable.Icon.IMAGE); insertImage.setOnClickListener(v -> openImagePicker());
+        toolImageButton = railButton("插图",StudioIconDrawable.Icon.IMAGE); toolImageButton.setOnClickListener(v -> openImagePicker());
         rail.addView(toolBrushButton); rail.addView(toolEraserButton); rail.addView(toolPickerButton);
         rail.addView(toolFillButton); rail.addView(toolShapeButton); rail.addView(toolSelectButton);
-        rail.addView(toolTextButton); rail.addView(toolPenButton); rail.addView(toolGuideButton); rail.addView(toolSmoothButton); rail.addView(insertImage);
+        rail.addView(toolTextButton); rail.addView(toolPenButton); rail.addView(toolGuideButton); rail.addView(toolSmoothButton); rail.addView(toolImageButton);
         updateToolSelection();
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setVerticalScrollBarEnabled(true);scroll.setScrollbarFadingEnabled(false);scroll.setScrollBarStyle(View.SCROLLBARS_INSIDE_OVERLAY);scroll.addView(rail); return scroll;
     }
@@ -460,6 +462,7 @@ public final class MainActivity extends Activity {
         setToolHighlight(toolFillButton, FrameCanvasView.ToolMode.FILL); setToolHighlight(toolShapeButton, FrameCanvasView.ToolMode.SHAPE);
         setToolHighlight(toolSelectButton, FrameCanvasView.ToolMode.SELECT);
         setToolHighlight(toolTextButton, FrameCanvasView.ToolMode.TEXT);
+        setToolHighlight(toolImageButton, FrameCanvasView.ToolMode.IMAGE);
         if(toolGuideButton!=null)styleToolButton(toolGuideButton,canvasView.gridMode()!=FrameCanvasView.GridMode.NONE);
         setToolHighlight(toolPenButton, FrameCanvasView.ToolMode.PEN);
         if(toolSmoothButton!=null)styleToolButton(toolSmoothButton,canvasView.isSilkySmoothing());
@@ -589,12 +592,12 @@ public final class MainActivity extends Activity {
             final int index=i;Button choice=panelButton(transforms[i]);
             boolean selected=canvasView.transformMode()==FrameCanvasView.TransformMode.values()[i];
             styleChoiceButton(choice,selected);
-            choice.setOnClickListener(v->{canvasView.setTransformMode(FrameCanvasView.TransformMode.values()[index]);activateTool(FrameCanvasView.ToolMode.SELECT);showImageTransformPanel();});
+            choice.setOnClickListener(v->{canvasView.setTransformMode(FrameCanvasView.TransformMode.values()[index]);activateTool(FrameCanvasView.ToolMode.IMAGE);showImageTransformPanel();});
             panel.addView(choice);
         }
         panel.addView(text("当前："+transforms[canvasView.transformMode().ordinal()],13,MUTED));
         addToolChoice(panel,"删除当前插图",v->{if(canvasView.deleteSelectionPixels()){refreshCurrentThumbnail();scheduleAutosave();showSimpleToolPanel("插图","当前插图已删除");}});
-        showToolView(scroll);activateTool(FrameCanvasView.ToolMode.SELECT);
+        showToolView(scroll);activateTool(FrameCanvasView.ToolMode.IMAGE);
     }
 
     private void showPenPanel() {
@@ -678,7 +681,7 @@ public final class MainActivity extends Activity {
 
     private void showBrushManager(){List<BrushSettings> list=canvasView.customBrushes();LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setPadding(dp(16),dp(8),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(rows);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("管理画笔").setView(scroll).setNegativeButton("关闭",null).create();if(list.isEmpty()){TextView title=text("还没有自定义画笔",15,TEXT);title.setGravity(Gravity.CENTER);TextView hint=text("从“画笔设计”创建并保存后，会显示在这里。",12,MUTED);hint.setGravity(Gravity.CENTER);rows.addView(title,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));rows.addView(hint,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(44)));}for(BrushSettings brush:list){LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(10),dp(4),dp(6),dp(4));row.setBackground(StudioDesign.shape(this,StudioDesign.SURFACE_2,StudioDesign.RADIUS_CONTROL,StudioDesign.BORDER,1));TextView label=text(brush.presetName,14,TEXT);label.setSingleLine(true);label.setGravity(Gravity.CENTER_VERTICAL);row.addView(label,new LinearLayout.LayoutParams(0,dp(44),1f));Button rename=miniButton("重命名");rename.setOnClickListener(v->showBrushRenameDialog(brush.presetName,dialog));Button delete=miniButton("删除");StudioDesign.styleButton(delete,StudioDesign.ButtonKind.DANGER,false);delete.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("删除画笔").setMessage("只删除“"+brush.presetName+"”，其他画笔不会受影响。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{canvasView.deleteCustomBrush(brush);rebuildBrushInspector();dialog.dismiss();showBrushManager();}).show());row.addView(rename,new LinearLayout.LayoutParams(dp(82),dp(38)));row.addView(delete,new LinearLayout.LayoutParams(dp(70),dp(38)));LinearLayout.LayoutParams rowParams=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(52));rowParams.setMargins(0,dp(3),0,dp(3));rows.addView(row,rowParams);}dialog.setOnDismissListener(d->restoreMainToolInteraction());dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(dp(560),ViewGroup.LayoutParams.WRAP_CONTENT);}
     private void showBrushRenameDialog(String oldName,Dialog manager){EditText name=new EditText(this);name.setText(oldName);StudioDesign.styleInput(name);new AlertDialog.Builder(this).setTitle("重命名画笔").setView(name).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{String n=name.getText().toString().trim();if(canvasView.renameCustomBrush(oldName,n)){rebuildBrushInspector();manager.dismiss();showBrushManager();}else toast("名称为空或已经存在");}).show();}
-    private void restoreMainToolInteraction(){if(canvasView!=null)canvasView.cancelTransientInput();Button[] buttons={toolBrushButton,toolEraserButton,toolPickerButton,toolFillButton,toolShapeButton,toolSelectButton,toolTextButton,toolGuideButton,toolPenButton};for(Button button:buttons)if(button!=null){button.setEnabled(true);button.setClickable(true);}updateToolSelection();}
+    private void restoreMainToolInteraction(){if(canvasView!=null)canvasView.cancelTransientInput();Button[] buttons={toolBrushButton,toolEraserButton,toolPickerButton,toolFillButton,toolShapeButton,toolSelectButton,toolTextButton,toolGuideButton,toolPenButton,toolImageButton};for(Button button:buttons)if(button!=null){button.setEnabled(true);button.setClickable(true);}updateToolSelection();}
 
     private View buildBrushInspectorPage() {
         ScrollView scroll = new ScrollView(this);
@@ -963,6 +966,22 @@ public final class MainActivity extends Activity {
         recordGlobalChange();
         if (canvasView.copyDrawingToNextFrame()) loopEnd++;
         refreshTimeline(); scheduleAutosave(); toast("已复制当前绘画到下一帧");
+    }
+
+    private void copyFrameToClipboard() {
+        if (!canvasView.copyCurrentFrameToClipboard()) { toast("复制画面失败"); return; }
+        toast("已复制第 " + (canvasView.currentIndex() + 1) + " 帧画面");
+    }
+
+    private void pasteFrameAfterCurrent() {
+        if (!canvasView.pasteClipboardFrameAfterCurrent()) { toast("请先复制画面，且画布尺寸必须一致"); return; }
+        loopEnd++;
+        thumbnailGeneration++;
+        refreshTimeline();
+        refreshLayers();
+        keepCurrentFrameVisible(false);
+        scheduleAutosave();
+        toast("已粘贴到当前帧后面");
     }
 
     private void moveFrameAndShow(int direction) {
@@ -1922,7 +1941,7 @@ public final class MainActivity extends Activity {
 
     private void setButtonIcon(Button button,StudioIconDrawable.Icon icon,StudioDesign.ButtonKind kind,int size,boolean top){
         StudioIconDrawable drawable=new StudioIconDrawable(this,icon,StudioDesign.buttonTextColors(kind),size);
-        if(top)button.setCompoundDrawables(null,drawable,null,null);else button.setCompoundDrawables(drawable,null,null,null);
+        if(top)button.setCompoundDrawablesWithIntrinsicBounds(null,drawable,null,null);else button.setCompoundDrawablesWithIntrinsicBounds(drawable,null,null,null);
     }
 
     private View toolbarDivider(){View line=new View(this);line.setBackgroundColor(StudioDesign.BORDER);LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(1),dp(22));params.setMargins(dp(7),0,dp(7),0);line.setLayoutParams(params);return line;}
