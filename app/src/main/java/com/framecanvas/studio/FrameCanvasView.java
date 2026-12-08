@@ -47,6 +47,7 @@ public final class FrameCanvasView extends View {
     private final Matrix viewToCanvas = new Matrix();
     private final RectF destination = new RectF();
     private final List<AnimationFrame> frames = new ArrayList<>();
+    private final List<AnimationFrame> warmFrames = new ArrayList<>();
     private BrushLibrary brushLibrary;
 
     private AnimationFrame current;
@@ -56,6 +57,7 @@ public final class FrameCanvasView extends View {
     private float lastY;
     private float lastPressure = 1f;
     private boolean drawing;
+    private boolean playbackMode;
     private float strokeTravel;
     private boolean lastStrokeWasTap;
     private long lastStrokeEndMs;
@@ -86,7 +88,7 @@ public final class FrameCanvasView extends View {
     private boolean cursorVisible;
     private float cursorPressure = 1f;
     private boolean cursorHovering;
-    private int cursorSampleColor = Color.WHITE;
+    private int cursorSampleColor = StudioDesign.TEXT_PRIMARY;
     private int drawingToolType = MotionEvent.TOOL_TYPE_UNKNOWN;
     private boolean silkySmoothing;
     private float smoothingStrength = 1.35f;
@@ -140,10 +142,11 @@ public final class FrameCanvasView extends View {
 
     private void init() {
         FrameDiskCache.initialize(getContext());
-        setBackgroundColor(Color.rgb(27, 30, 40));
+        setBackgroundColor(StudioDesign.BG_CANVAS);
         setLayerType(View.LAYER_TYPE_HARDWARE, null);
         frames.add(new AnimationFrame(1280, 720));
         current = frames.get(0);
+        warmFrames.add(current);
         brushLibrary = new BrushLibrary(getContext());
         brushEngine.prepare(brushLibrary.current());
         for (int i=0;i<ShapeType.values().length;i++) { shapeColors[i]=Color.rgb(35,35,42); shapeWidths[i]=12f; shapeOpacities[i]=1f; shapeCornerRadii[i]=36f; }
@@ -227,8 +230,11 @@ public final class FrameCanvasView extends View {
     public int canvasHeight() { return current.height(); }
 
     public void setFrames(List<AnimationFrame> imported) {
+        warmFrames.clear();
         for (AnimationFrame frame : frames) frame.recycle();
         frames.clear();
+        current = null;
+        currentIndex = -1;
         frames.addAll(imported);
         if (frames.isEmpty()) frames.add(new AnimationFrame(1280, 720));
         resetTransform();
@@ -236,12 +242,44 @@ public final class FrameCanvasView extends View {
     }
 
     public void selectFrame(int index) {
+        selectFrame(index, true);
+    }
+
+    public void selectFrameSilently(int index) {
+        selectFrame(index, false);
+    }
+
+    private void selectFrame(int index, boolean notifyListener) {
         if (frames.isEmpty()) return;
-        if (current != null && current != frames.get(Math.max(0, Math.min(index, frames.size() - 1)))) current.cacheAndRelease();
-        currentIndex = Math.max(0, Math.min(index, frames.size() - 1));
+        int target = Math.max(0, Math.min(index, frames.size() - 1));
+        if (currentIndex == target && current == frames.get(target)) {
+            keepFrameWarm(current);
+            invalidate();
+            return;
+        }
+        AnimationFrame previous = current;
+        currentIndex = target;
         current = frames.get(currentIndex);
+        keepFrameWarm(previous);
+        keepFrameWarm(current);
+        trimWarmFrames();
         invalidate();
-        if (listener != null) listener.onFrameChanged();
+        if (notifyListener && listener != null) listener.onFrameChanged();
+    }
+
+    private void keepFrameWarm(AnimationFrame frame) {
+        if (frame == null) return;
+        warmFrames.remove(frame);
+        warmFrames.add(frame);
+    }
+
+    private void trimWarmFrames() {
+        long pixels = Math.max(1L, (long) canvasWidth() * canvasHeight());
+        int limit = Math.max(2, Math.min(10, (int) (12_000_000L / pixels)));
+        while (warmFrames.size() > limit) {
+            AnimationFrame frame = warmFrames.remove(0);
+            if (frame != current && frames.contains(frame)) frame.cacheAndRelease();
+        }
     }
 
     public void addBlankFrame(int durationMs) {
@@ -272,23 +310,25 @@ public final class FrameCanvasView extends View {
 
     public void deleteCurrentFrame() {
         if (frames.size() == 1) {
-            current.checkpoint();
-            current.currentLayer().editBitmap().eraseColor(Color.TRANSPARENT);
-            current.invalidatePreview();
+            current.clearAllContentWithoutAllocation();
         } else {
             AnimationFrame removed = frames.remove(currentIndex);
-            removed.recycle();
-            selectFrame(Math.min(currentIndex, frames.size() - 1));
+            warmFrames.remove(removed);
+            currentIndex = Math.min(currentIndex, frames.size() - 1);
+            current = frames.get(currentIndex);
+            keepFrameWarm(current);
+            if(lastDrawnFrame==removed)lastDrawnFrame=null;
+            postDelayed(removed::recycle,2000);
         }
         invalidate();
     }
 
-    public void moveCurrentFrame(int direction) {
+    public boolean moveCurrentFrame(int direction) {
         int target = currentIndex + direction;
-        if (target < 0 || target >= frames.size()) return;
+        if (target < 0 || target >= frames.size()) return false;
         AnimationFrame moving = frames.remove(currentIndex);
         frames.add(target, moving);
-        selectFrame(target);
+        currentIndex=target;current=moving;invalidate();return true;
     }
 
     public void addLayer() { current.addLayer(); notifyFrameChanged(); }
@@ -326,6 +366,8 @@ public final class FrameCanvasView extends View {
     public void setReferenceAlpha(int alpha) { referenceAlpha = Math.max(0, Math.min(255, alpha)); invalidate(); }
     public boolean undo() { boolean ok = current.undo(); notifyFrameChanged(); return ok; }
     public boolean redo() { boolean ok = current.redo(); notifyFrameChanged(); return ok; }
+    public boolean canUndo() { return current != null && current.canUndo(); }
+    public boolean canRedo() { return current != null && current.canRedo(); }
 
     public void resetTransform() {
         transforming = false;
@@ -349,7 +391,7 @@ public final class FrameCanvasView extends View {
         canvas.concat(canvasToView);
         drawCanvasBackdrop(canvas);
         canvas.clipRect(0, 0, canvasWidth(), canvasHeight());
-        Bitmap reference = current.referenceBitmap();
+        Bitmap reference = current.isReferenceVisible() ? current.referenceBitmap() : null;
         if (reference != null) {
             bitmapPaint.setAlpha(referenceAlpha);
             canvas.drawBitmap(reference, 0, 0, bitmapPaint);
@@ -357,20 +399,22 @@ public final class FrameCanvasView extends View {
         if (onionSkin) drawOnionFrames(canvas);
         bitmapPaint.setAlpha(255);
         current.drawLayers(canvas, bitmapPaint);
-        drawWorkspaceOverlays(canvas);
+        if(playbackMode)drawGrid(canvas);else drawWorkspaceOverlays(canvas);
         canvas.restore();
-        drawToolCursor(canvas);
+        if(!playbackMode)drawToolCursor(canvas);
     }
+
+    public void setPlaybackMode(boolean value){if(playbackMode==value)return;playbackMode=value;cursorVisible=false;invalidate();}
 
     private void drawWorkspaceOverlays(Canvas canvas) {
         cursorPaint.setAntiAlias(true); cursorPaint.setStyle(Paint.Style.STROKE);
-        cursorPaint.setStrokeWidth(2f / Math.max(0.25f, userScale)); cursorPaint.setColor(Color.rgb(70, 170, 255));
+        cursorPaint.setStrokeWidth(2f / Math.max(0.25f, userScale)); cursorPaint.setColor(StudioDesign.ACCENT);
         drawGrid(canvas);
         if (!selection.isEmpty()) {
             if (selectionMoving && toolGesture) canvas.save();
             if (selectionMoving && toolGesture) canvas.translate(toolEndX - toolStartX, toolEndY - toolStartY);
-            cursorPaint.setColor(Color.BLACK); cursorPaint.setStrokeWidth(3f / Math.max(0.25f, userScale)); canvas.drawPath(selectionPath, cursorPaint);
-            cursorPaint.setColor(Color.WHITE); cursorPaint.setStrokeWidth(1.5f / Math.max(0.25f, userScale)); canvas.drawPath(selectionPath, cursorPaint);
+            cursorPaint.setColor(withAlpha(StudioDesign.BG_APP, 220)); cursorPaint.setStrokeWidth(3f / Math.max(0.25f, userScale)); canvas.drawPath(selectionPath, cursorPaint);
+            cursorPaint.setColor(StudioDesign.ACCENT);cursorPaint.setStrokeWidth(1.4f/Math.max(0.25f,userScale));cursorPaint.setPathEffect(new DashPathEffect(new float[]{7f/Math.max(.25f,userScale),5f/Math.max(.25f,userScale)},0));canvas.drawPath(selectionPath,cursorPaint);cursorPaint.setPathEffect(null);
             drawTransformHandles(canvas);
             if (selectionMoving && toolGesture) canvas.restore();
         }
@@ -379,19 +423,21 @@ public final class FrameCanvasView extends View {
         }
         if (!penAnchors.isEmpty()) {
             drawPenStyled(canvas,255,true);cursorPaint.setStrokeWidth(1.5f/Math.max(.25f,userScale));
-            if(penClosed){RectF bounds=new RectF();penPath.computeBounds(bounds,true);cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(1.2f/Math.max(.25f,userScale));cursorPaint.setColor(Color.rgb(70,170,255));cursorPaint.setPathEffect(new DashPathEffect(new float[]{8f/Math.max(.25f,userScale),6f/Math.max(.25f,userScale)},0));canvas.drawRect(bounds,cursorPaint);cursorPaint.setPathEffect(null);}
-            for(int i=0;i<penAnchors.size();i++){PenNode n=penAnchors.get(i);if(i==selectedPenNode&&n.smooth){cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setColor(Color.rgb(70,170,255));canvas.drawLine(n.x+n.inX,n.y+n.inY,n.x+n.outX,n.y+n.outY,cursorPaint);cursorPaint.setStyle(Paint.Style.FILL);canvas.drawCircle(n.x+n.inX,n.y+n.inY,6f/Math.max(.25f,userScale),cursorPaint);canvas.drawCircle(n.x+n.outX,n.y+n.outY,6f/Math.max(.25f,userScale),cursorPaint);}cursorPaint.setStyle(Paint.Style.FILL);cursorPaint.setColor(i==selectedPenNode?Color.rgb(245,158,11):Color.WHITE);canvas.drawCircle(n.x,n.y,7f/Math.max(.25f,userScale),cursorPaint);}
+            if(penClosed){RectF bounds=new RectF();penPath.computeBounds(bounds,true);cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(1.2f/Math.max(.25f,userScale));cursorPaint.setColor(StudioDesign.ACCENT);cursorPaint.setPathEffect(new DashPathEffect(new float[]{8f/Math.max(.25f,userScale),6f/Math.max(.25f,userScale)},0));canvas.drawRect(bounds,cursorPaint);cursorPaint.setPathEffect(null);}
+            for(int i=0;i<penAnchors.size();i++){PenNode n=penAnchors.get(i);if(i==selectedPenNode&&n.smooth){cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setColor(StudioDesign.ACCENT);canvas.drawLine(n.x+n.inX,n.y+n.inY,n.x+n.outX,n.y+n.outY,cursorPaint);cursorPaint.setStyle(Paint.Style.FILL);canvas.drawCircle(n.x+n.inX,n.y+n.inY,6f/Math.max(.25f,userScale),cursorPaint);canvas.drawCircle(n.x+n.outX,n.y+n.outY,6f/Math.max(.25f,userScale),cursorPaint);}cursorPaint.setStyle(Paint.Style.FILL);cursorPaint.setColor(i==selectedPenNode?StudioDesign.WARNING:StudioDesign.TEXT_PRIMARY);canvas.drawCircle(n.x,n.y,7f/Math.max(.25f,userScale),cursorPaint);}
         }
     }
 
     private void drawTransformHandles(Canvas canvas) {
-        cursorPaint.setStyle(Paint.Style.FILL); cursorPaint.setColor(Color.rgb(70, 170, 255));
-        if(activeText&&toolMode==ToolMode.TEXT){float[] p=textHandlePoints();for(int i=0;i<8;i+=2)canvas.drawCircle(p[i],p[i+1],7f/Math.max(.25f,userScale),cursorPaint);cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(2f/Math.max(.25f,userScale));canvas.drawLine(p[8],p[9],p[10],p[11],cursorPaint);cursorPaint.setStyle(Paint.Style.FILL);canvas.drawCircle(p[10],p[11],8f/Math.max(.25f,userScale),cursorPaint);return;}
+        cursorPaint.setStyle(Paint.Style.FILL);cursorPaint.setColor(StudioDesign.ACCENT);
+        if(activeText&&toolMode==ToolMode.TEXT){float[] p=textHandlePoints();for(int i=0;i<4;i++)drawControlHandle(canvas,p[i*2],p[i*2+1],7f/Math.max(.25f,userScale),selectionHandleIndex==i);cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(2f/Math.max(.25f,userScale));cursorPaint.setColor(StudioDesign.ACCENT);canvas.drawLine(p[8],p[9],p[10],p[11],cursorPaint);drawControlHandle(canvas,p[10],p[11],8f/Math.max(.25f,userScale),selectionRotating);return;}
         float[] points=selectionControlPoints();int handles=(points.length-4)/2;
         if(transformMode==TransformMode.WARP){cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(1f/Math.max(.25f,userScale));for(int row=0;row<4;row++)for(int col=0;col<3;col++){int a=(row*4+col)*2,b=a+2;canvas.drawLine(points[a],points[a+1],points[b],points[b+1],cursorPaint);}for(int col=0;col<4;col++)for(int row=0;row<3;row++){int a=(row*4+col)*2,b=a+8;canvas.drawLine(points[a],points[a+1],points[b],points[b+1],cursorPaint);}}
-        cursorPaint.setStyle(Paint.Style.FILL);for(int i=0;i<handles;i++)canvas.drawCircle(points[i*2],points[i*2+1],6f/Math.max(.25f,userScale),cursorPaint);
-        int connector=handles*2;cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(2f/Math.max(.25f,userScale));canvas.drawLine(points[connector],points[connector+1],points[connector+2],points[connector+3],cursorPaint);cursorPaint.setStyle(Paint.Style.FILL);canvas.drawCircle(points[connector+2],points[connector+3],7f/Math.max(.25f,userScale),cursorPaint);
+        for(int i=0;i<handles;i++)drawControlHandle(canvas,points[i*2],points[i*2+1],6f/Math.max(.25f,userScale),selectionHandleIndex==i);
+        int connector=handles*2;cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(2f/Math.max(.25f,userScale));cursorPaint.setColor(StudioDesign.ACCENT);canvas.drawLine(points[connector],points[connector+1],points[connector+2],points[connector+3],cursorPaint);drawControlHandle(canvas,points[connector+2],points[connector+3],7f/Math.max(.25f,userScale),selectionRotating);
     }
+
+    private void drawControlHandle(Canvas canvas,float x,float y,float radius,boolean active){cursorPaint.setStyle(Paint.Style.FILL);cursorPaint.setColor(active?StudioDesign.ACCENT:StudioDesign.SURFACE_1);canvas.drawCircle(x,y,radius,cursorPaint);cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(1.5f/Math.max(.25f,userScale));cursorPaint.setColor(active?StudioDesign.TEXT_PRIMARY:StudioDesign.ACCENT);canvas.drawCircle(x,y,radius,cursorPaint);}
 
     private float[] textHandlePoints(){float[] p={selection.left,selection.top,selection.right,selection.top,selection.right,selection.bottom,selection.left,selection.bottom,selection.centerX(),selection.top,selection.centerX(),selection.top-42f/Math.max(.25f,userScale)};Matrix m=new Matrix();m.setRotate(activeTextAngle,selection.centerX(),selection.centerY());m.mapPoints(p);return p;}
     private float[] selectionControlPoints(){
@@ -417,7 +463,7 @@ public final class FrameCanvasView extends View {
 
     private void drawGrid(Canvas canvas) {
         if (gridMode == GridMode.NONE) return;
-        cursorPaint.setColor(Color.argb(125, 70, 170, 255)); cursorPaint.setStrokeWidth(1.2f / Math.max(0.25f, userScale));
+        cursorPaint.setColor(withAlpha(StudioDesign.ACCENT, 62)); cursorPaint.setStrokeWidth(.85f / Math.max(0.25f, userScale));
         if (gridMode == GridMode.THIRDS) {
             for (int i = 1; i < 3; i++) { canvas.drawLine(canvasWidth() * i / 3f, 0, canvasWidth() * i / 3f, canvasHeight(), cursorPaint); canvas.drawLine(0, canvasHeight() * i / 3f, canvasWidth(), canvasHeight() * i / 3f, cursorPaint); }
             return;
@@ -429,14 +475,16 @@ public final class FrameCanvasView extends View {
 
     private void drawToolCursor(Canvas canvas) {
         if (!cursorVisible) return;
+        float density=getResources().getDisplayMetrics().density;
         float[] point = {cursorCanvasX, cursorCanvasY}; canvasToView.mapPoints(point);
         if (toolMode == ToolMode.EYEDROPPER) {
             canvas.save(); canvas.translate(point[0], point[1]);
-            cursorPaint.setStyle(Paint.Style.STROKE); cursorPaint.setStrokeWidth(4f); cursorPaint.setColor(Color.argb(190, 0, 0, 0));
-            canvas.drawLine(-24, 24, 20, -20, cursorPaint); canvas.drawCircle(27, -27, 13, cursorPaint);
-            cursorPaint.setStrokeWidth(2f); cursorPaint.setColor(Color.WHITE); canvas.drawLine(-24, 24, 20, -20, cursorPaint); canvas.drawCircle(27, -27, 13, cursorPaint);
-            cursorPaint.setStyle(Paint.Style.FILL); cursorPaint.setColor(cursorSampleColor); canvas.drawRoundRect(45, -42, 150, 35, 12, 12, cursorPaint);
-            cursorPaint.setStyle(Paint.Style.STROKE); cursorPaint.setStrokeWidth(3f); cursorPaint.setColor(Color.WHITE); canvas.drawRoundRect(45, -42, 150, 35, 12, 12, cursorPaint);
+            float panelLeft=point[0]+160*density>getWidth()?-150*density:45*density,panelRight=point[0]+160*density>getWidth()?-45*density:150*density;float panelTop=point[1]-46*density<0?20*density:-42*density,panelBottom=panelTop+77*density;
+            cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(4f*density);cursorPaint.setColor(withAlpha(StudioDesign.BG_APP,215));
+            canvas.drawLine(-24*density,24*density,20*density,-20*density,cursorPaint);canvas.drawCircle(27*density,-27*density,13*density,cursorPaint);
+            cursorPaint.setStrokeWidth(2f*density);cursorPaint.setColor(StudioDesign.TEXT_PRIMARY);canvas.drawLine(-24*density,24*density,20*density,-20*density,cursorPaint);canvas.drawCircle(27*density,-27*density,13*density,cursorPaint);
+            cursorPaint.setStyle(Paint.Style.FILL);cursorPaint.setColor(cursorSampleColor);canvas.drawRoundRect(panelLeft,panelTop,panelRight,panelBottom,12*density,12*density,cursorPaint);
+            cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(2f*density);cursorPaint.setColor(StudioDesign.TEXT_PRIMARY);canvas.drawRoundRect(panelLeft,panelTop,panelRight,panelBottom,12*density,12*density,cursorPaint);
             canvas.restore(); return;
         }
         if (toolMode != ToolMode.BRUSH) return;
@@ -444,26 +492,29 @@ public final class FrameCanvasView extends View {
         float scale = (float) Math.hypot(values[Matrix.MSCALE_X], values[Matrix.MSKEW_Y]);
         // Cursor represents the configured physical diameter. Keeping it pressure-
         // independent prevents Xiaomi stylus hover/contact size jumps.
-        float pressureFactor=cursorHovering?1f:StampBrushEngine.footprintFactor(brush(),cursorPressure);float halfW = Math.max(4f, brush().size * pressureFactor * scale * 0.5f);
+        float pressureFactor=cursorHovering?1f:StampBrushEngine.footprintFactor(brush(),cursorPressure);float halfW = Math.max(4f*density, brush().size * pressureFactor * scale * 0.5f);
         float halfH = halfW * Math.max(0.08f, Math.min(1f, brush().roundness));
         canvas.save(); canvas.translate(point[0], point[1]); canvas.rotate(userRotation + brush().angle);
         RectF outline = new RectF(-halfW, -halfH, halfW, halfH);
-        cursorPaint.setStyle(Paint.Style.STROKE); cursorPaint.setStrokeWidth(4f); cursorPaint.setColor(Color.argb(190, 0, 0, 0)); canvas.drawOval(outline, cursorPaint);
-        cursorPaint.setStrokeWidth(2f); cursorPaint.setColor(Color.WHITE); canvas.drawOval(outline, cursorPaint); canvas.restore();
+        cursorPaint.setStyle(Paint.Style.STROKE);cursorPaint.setStrokeWidth(4f*density);cursorPaint.setColor(withAlpha(StudioDesign.BG_APP,215));canvas.drawOval(outline,cursorPaint);
+        cursorPaint.setStrokeWidth(2f*density);cursorPaint.setColor(StudioDesign.TEXT_PRIMARY);canvas.drawOval(outline,cursorPaint);canvas.restore();
     }
 
     private void drawCanvasBackdrop(Canvas canvas) {
         framePaint.setStyle(Paint.Style.FILL);
-        framePaint.setColor(Color.WHITE);
-        if(!drawing) framePaint.setShadowLayer(22f / Math.max(0.25f, userScale), 0f, 8f / Math.max(0.25f, userScale), Color.argb(150, 0, 0, 0));
-        canvas.drawRect(0, 0, canvasWidth(), canvasHeight(), framePaint);
+        framePaint.setColor(StudioDesign.TEXT_PRIMARY);
         framePaint.clearShadowLayer();
+        canvas.drawRect(0, 0, canvasWidth(), canvasHeight(), framePaint);
         if(checkerShader==null){Bitmap tile=Bitmap.createBitmap(64,64,Bitmap.Config.RGB_565);Canvas tc=new Canvas(tile);Paint tp=new Paint();tp.setColor(Color.rgb(250,250,252));tc.drawRect(0,0,64,64,tp);tp.setColor(Color.rgb(237,238,242));tc.drawRect(32,0,64,32,tp);tc.drawRect(0,32,32,64,tp);checkerShader=new BitmapShader(tile,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT);}
         checkerPaint.setStyle(Paint.Style.FILL);checkerPaint.setShader(checkerShader);canvas.drawRect(0,0,canvasWidth(),canvasHeight(),checkerPaint);checkerPaint.setShader(null);
         framePaint.setStyle(Paint.Style.STROKE);
         framePaint.setStrokeWidth(2f / Math.max(0.25f, userScale));
-        framePaint.setColor(Color.argb(180, 255, 255, 255));
+        framePaint.setColor(withAlpha(StudioDesign.BORDER_STRONG, 210));
         canvas.drawRect(0, 0, canvasWidth(), canvasHeight(), framePaint);
+    }
+
+    private static int withAlpha(int color,int alpha) {
+        return Color.argb(Math.max(0,Math.min(255,alpha)),Color.red(color),Color.green(color),Color.blue(color));
     }
 
     private void drawOnionFrames(Canvas canvas) {
@@ -852,11 +903,12 @@ public final class FrameCanvasView extends View {
     private void rebuildPenPath(){penPath.reset();if(penAnchors.isEmpty())return;PenNode first=penAnchors.get(0);penPath.moveTo(first.x,first.y);for(int i=1;i<penAnchors.size();i++)appendPenSegment(penAnchors.get(i-1),penAnchors.get(i));if(penClosed&&penAnchors.size()>=3){appendPenSegment(penAnchors.get(penAnchors.size()-1),first);penPath.close();}}
     private void appendPenSegment(PenNode a,PenNode b){if(a.smooth||b.smooth)penPath.cubicTo(a.x+a.outX,a.y+a.outY,b.x+b.inX,b.y+b.inY,b.x,b.y);else penPath.lineTo(b.x,b.y);}
     private Paint penPaint(boolean fill,int alpha){Paint p=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);p.setStyle(fill?Paint.Style.FILL:Paint.Style.STROKE);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);p.setColor(fill?penFillColor:penStrokeColor);p.setAlpha(Math.round(alpha*(fill?penFillOpacity:penStrokeOpacity)));p.setStrokeWidth(penStrokeWidth);if(!fill&&penStrokeStyle==1)p.setPathEffect(new DashPathEffect(new float[]{penStrokeWidth*3,penStrokeWidth*2},0));if(!fill&&penStrokeStyle==2)p.setPathEffect(new DashPathEffect(new float[]{penStrokeWidth*.5f,penStrokeWidth*1.8f},0));return p;}
-    private void drawPenStyled(Canvas c,int alpha,boolean preview){if(penFillEnabled&&penClosed)c.drawPath(penPath,penPaint(true,alpha));if(penStrokeEnabled){Paint p=penPaint(false,alpha);c.drawPath(penPath,p);if(!penClosed&&penStrokeStyle>=3&&penAnchors.size()>1){if(penStrokeStyle==4)drawPenArrow(c,penAnchors.get(1),penAnchors.get(0),p);drawPenArrow(c,penAnchors.get(penAnchors.size()-2),penAnchors.get(penAnchors.size()-1),p);}}else if(preview){Paint guide=new Paint(Paint.ANTI_ALIAS_FLAG);guide.setStyle(Paint.Style.STROKE);guide.setStrokeWidth(1.2f/Math.max(.25f,userScale));guide.setColor(Color.rgb(70,170,255));guide.setStrokeCap(Paint.Cap.ROUND);guide.setStrokeJoin(Paint.Join.ROUND);c.drawPath(penPath,guide);}}
+    private void drawPenStyled(Canvas c,int alpha,boolean preview){if(penFillEnabled&&penClosed)c.drawPath(penPath,penPaint(true,alpha));if(penStrokeEnabled){Paint p=penPaint(false,alpha);c.drawPath(penPath,p);if(!penClosed&&penStrokeStyle>=3&&penAnchors.size()>1){if(penStrokeStyle==4)drawPenArrow(c,penAnchors.get(1),penAnchors.get(0),p);drawPenArrow(c,penAnchors.get(penAnchors.size()-2),penAnchors.get(penAnchors.size()-1),p);}}else if(preview){Paint guide=new Paint(Paint.ANTI_ALIAS_FLAG);guide.setStyle(Paint.Style.STROKE);guide.setStrokeWidth(1.2f/Math.max(.25f,userScale));guide.setColor(StudioDesign.ACCENT);guide.setStrokeCap(Paint.Cap.ROUND);guide.setStrokeJoin(Paint.Join.ROUND);c.drawPath(penPath,guide);}}
     private void drawPenArrow(Canvas c,PenNode from,PenNode to,Paint p){double a=Math.atan2(to.y-from.y,to.x-from.x);float len=Math.max(14f,penStrokeWidth*4f);Path h=new Path();h.moveTo(to.x,to.y);h.lineTo(to.x-(float)Math.cos(a-.55)*len,to.y-(float)Math.sin(a-.55)*len);h.moveTo(to.x,to.y);h.lineTo(to.x-(float)Math.cos(a+.55)*len,to.y-(float)Math.sin(a+.55)*len);c.drawPath(h,p);}
     public void setPenClosed(boolean value){penClosed=value&&penAnchors.size()>=3;rebuildPenPath();invalidate();}public void smoothAllPenNodes(){for(int i=0;i<penAnchors.size();i++){PenNode n=penAnchors.get(i);PenNode prev=i>0?penAnchors.get(i-1):(penClosed?penAnchors.get(penAnchors.size()-1):null),next=i+1<penAnchors.size()?penAnchors.get(i+1):(penClosed?penAnchors.get(0):null);if(prev==null&&next==null)continue;n.smooth=true;float dx=next!=null&&prev!=null?next.x-prev.x:next!=null?next.x-n.x:n.x-prev.x,dy=next!=null&&prev!=null?next.y-prev.y:next!=null?next.y-n.y:n.y-prev.y,len=(float)Math.hypot(dx,dy);if(len>0){float h=50f;n.outX=dx/len*h;n.outY=dy/len*h;n.inX=-n.outX;n.inY=-n.outY;}}rebuildPenPath();invalidate();}
     public void undoPenAnchor(){if(!penAnchors.isEmpty()){penAnchors.remove(penAnchors.size()-1);selectedPenNode=Math.min(selectedPenNode,penAnchors.size()-1);rebuildPenPath();invalidate();}}public void deleteSelectedPenAnchor(){if(selectedPenNode>=0&&selectedPenNode<penAnchors.size()){penAnchors.remove(selectedPenNode);selectedPenNode=-1;rebuildPenPath();invalidate();}}
     public void setPenFill(boolean enabled){penFillEnabled=enabled;invalidate();}public void setPenFillColor(int c){penFillColor=c;invalidate();}public void setPenFillOpacity(float v){penFillOpacity=v;invalidate();}public void setPenStroke(boolean enabled){penStrokeEnabled=enabled;invalidate();}public void setPenStrokeColor(int c){penStrokeColor=c;invalidate();}public void setPenStrokeOpacity(float v){penStrokeOpacity=v;invalidate();}public void setPenStrokeWidth(float v){penStrokeWidth=v;invalidate();}public void setPenStrokeStyle(int v){penStrokeStyle=v;invalidate();}
+    public boolean isPenFillEnabled(){return penFillEnabled;}public int penFillColor(){return penFillColor;}public float penFillOpacity(){return penFillOpacity;}public boolean isPenStrokeEnabled(){return penStrokeEnabled;}public int penStrokeColor(){return penStrokeColor;}public float penStrokeOpacity(){return penStrokeOpacity;}public float penStrokeWidth(){return penStrokeWidth;}public int penStrokeStyle(){return penStrokeStyle;}
     public void clearPenPath() { penAnchors.clear();selectedPenNode=-1;penClosed=false;penPath.reset(); invalidate(); }
     private void commitPenOnToolSwitch(){if(penAnchors.size()<2){clearPenPath();return;}if(penStrokeEnabled||(penFillEnabled&&penClosed)){current.checkpoint();drawPenStyled(new Canvas(current.currentLayer().editBitmap()),255,false);clearPenPath();finishToolEdit();}else clearPenPath();}
     public void finishPenPath(boolean fill) {if(penAnchors.size()<2)return;if(fill){penFillEnabled=true;setPenClosed(true);}if(penStrokeEnabled||(penFillEnabled&&penClosed)){current.checkpoint();drawPenStyled(new Canvas(current.currentLayer().editBitmap()),255,false);}clearPenPath();finishToolEdit();}

@@ -37,7 +37,11 @@ public final class Mp4Encoder {
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat);
         format.setInteger(MediaFormat.KEY_BIT_RATE, Math.max(1_500_000, width * height * 5));
         format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+        MediaCodecInfo.EncoderCapabilities encoderCapabilities=capabilities.getEncoderCapabilities();
+        if(encoderCapabilities.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR))
+            format.setInteger(MediaFormat.KEY_BITRATE_MODE,MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
 
         MediaMuxer muxer = new MediaMuxer(descriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
         State state = new State(codec, muxer);
@@ -45,6 +49,8 @@ public final class Mp4Encoder {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             codec.start();
             long frameIndex = 0;
+            YuvBuffer yuvBuffer=new YuvBuffer(width,height);
+            int lastProgress=-1;
             for (int frameNumber = 0; frameNumber < frames.size(); frameNumber++) {
                 AnimationFrame frame = frames.get(frameNumber);
                 Bitmap composite = frame.composite(0xFFFFFFFF);
@@ -52,7 +58,7 @@ public final class Mp4Encoder {
                 if (composite.getWidth() != width || composite.getHeight() != height) {
                     prepared = Bitmap.createBitmap(composite, 0, 0, width, height);
                 }
-                byte[] yuv = toYuv420(prepared, colorFormat);
+                byte[] yuv = toYuv420(prepared, colorFormat,yuvBuffer);
                 int repeats = Math.max(1, Math.round(frame.durationMs * fps / 1000f));
                 for (int i = 0; i < repeats; i++) {
                     queue(codec, state, yuv, frameIndex * 1_000_000L / fps, 0);
@@ -61,7 +67,8 @@ public final class Mp4Encoder {
                 if (prepared != composite) prepared.recycle();
                 composite.recycle();
                 frame.cacheAndRelease();
-                if (progress != null) progress.onProgress(5 + (frameNumber + 1) * 90 / frames.size());
+                int currentProgress=5+(frameNumber+1)*90/frames.size();
+                if(progress!=null&&currentProgress!=lastProgress){progress.onProgress(currentProgress);lastProgress=currentProgress;}
             }
             queue(codec, state, new byte[0], frameIndex * 1_000_000L / fps, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             drain(state, true);
@@ -128,43 +135,48 @@ public final class Mp4Encoder {
         }
     }
 
-    private static byte[] toYuv420(Bitmap bitmap, int colorFormat) {
+    private static byte[] toYuv420(Bitmap bitmap, int colorFormat,YuvBuffer buffer) {
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
-        int[] pixels = new int[width * height];
+        int[] pixels = buffer.pixels;
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-        byte[] yuv = new byte[width * height * 3 / 2];
+        byte[] yuv = buffer.yuv;
         int frameSize = width * height;
         int yIndex = 0;
-        int uIndex = frameSize;
-        int vIndex = frameSize + frameSize / 4;
-        int uvIndex = frameSize;
         boolean semiPlanar = colorFormat == MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
         for (int y = 0; y < height; y++) {
+            int row=y*width;
             for (int x = 0; x < width; x++) {
-                int color = pixels[y * width + x];
+                int color = pixels[row+x];
                 int r = (color >> 16) & 0xFF;
                 int g = (color >> 8) & 0xFF;
                 int b = color & 0xFF;
                 int yy = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                yuv[yIndex++] = (byte) clamp(yy);
+            }
+        }
+        int uIndex=frameSize,vIndex=frameSize+frameSize/4,uvIndex=frameSize;
+        for(int y=0;y<height;y+=2){
+            int row=y*width;
+            for(int x=0;x<width;x+=2){
+                int color=pixels[row+x];
+                int r=(color>>16)&0xFF,g=(color>>8)&0xFF,b=color&0xFF;
                 int uu = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
                 int vv = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-                yuv[yIndex++] = (byte) clamp(yy);
-                if ((y & 1) == 0 && (x & 1) == 0) {
-                    if (semiPlanar) {
-                        yuv[uvIndex++] = (byte) clamp(uu);
-                        yuv[uvIndex++] = (byte) clamp(vv);
-                    } else {
-                        yuv[uIndex++] = (byte) clamp(uu);
-                        yuv[vIndex++] = (byte) clamp(vv);
-                    }
-                }
+                if(semiPlanar){yuv[uvIndex++]=(byte)clamp(uu);yuv[uvIndex++]=(byte)clamp(vv);}
+                else{yuv[uIndex++]=(byte)clamp(uu);yuv[vIndex++]=(byte)clamp(vv);}
             }
         }
         return yuv;
     }
 
     private static int clamp(int value) { return Math.max(0, Math.min(255, value)); }
+
+    private static final class YuvBuffer {
+        final int[] pixels;
+        final byte[] yuv;
+        YuvBuffer(int width,int height){pixels=new int[width*height];yuv=new byte[width*height*3/2];}
+    }
 
     private static final class State {
         final MediaCodec codec;

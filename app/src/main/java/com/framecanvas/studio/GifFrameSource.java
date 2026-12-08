@@ -17,13 +17,15 @@ public final class GifFrameSource {
         final String id;
         byte[] bytes;
         Movie movie;
+        int references;
         Shared(File file, String id) { this.file = file; this.id = id; }
     }
 
     private final Shared shared;
     private final int timeMs;
+    private boolean released;
 
-    private GifFrameSource(Shared shared, int timeMs) { this.shared = shared; this.timeMs = timeMs; }
+    private GifFrameSource(Shared shared, int timeMs) { this.shared = shared; this.timeMs = timeMs; synchronized(shared){shared.references++;} }
 
     public static Shared create(byte[] bytes, Movie decodedMovie) throws IOException {
         File file = FrameDiskCache.writeSource(bytes, ".gif");
@@ -39,15 +41,44 @@ public final class GifFrameSource {
     public String id() { return shared.id; }
     public File file() { return shared.file; }
     public int timeMs() { return timeMs; }
+    public GifFrameSource copy() { return new GifFrameSource(shared,timeMs); }
+
+    public void release() {
+        synchronized (shared) {
+            if (released) return;
+            released = true;
+            shared.references = Math.max(0, shared.references - 1);
+            if (shared.references == 0) {
+                shared.bytes = null;
+                shared.movie = null;
+                FrameDiskCache.delete(shared.file);
+            }
+        }
+    }
 
     public Bitmap render(int width, int height) {
         synchronized (shared) {
             ensureMovie();
             Bitmap result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(result); canvas.drawColor(Color.WHITE);
-            shared.movie.setTime(timeMs); shared.movie.draw(canvas, 0, 0);
+            drawScaled(canvas,width,height);
             return result;
         }
+    }
+
+    public Bitmap renderPreview(int width,int height) {
+        synchronized (shared) {
+            ensureMovie();
+            Bitmap result=Bitmap.createBitmap(width,height,Bitmap.Config.RGB_565);
+            Canvas canvas=new Canvas(result);canvas.drawColor(Color.WHITE);drawScaled(canvas,width,height);return result;
+        }
+    }
+
+    private void drawScaled(Canvas canvas,int width,int height){
+        int sourceWidth=Math.max(1,shared.movie.width()),sourceHeight=Math.max(1,shared.movie.height());
+        float scale=Math.min((float)width/sourceWidth,(float)height/sourceHeight);
+        canvas.save();canvas.translate((width-sourceWidth*scale)/2f,(height-sourceHeight*scale)/2f);canvas.scale(scale,scale);
+        shared.movie.setTime(timeMs);shared.movie.draw(canvas,0,0);canvas.restore();
     }
 
     private void ensureMovie() {
