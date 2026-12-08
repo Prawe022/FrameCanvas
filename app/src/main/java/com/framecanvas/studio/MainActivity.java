@@ -599,7 +599,7 @@ public final class MainActivity extends Activity {
         dialog.setContentView(root);Window window=dialog.getWindow();if(window!=null){window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT);window.setStatusBarColor(Color.rgb(18,20,27));window.setNavigationBarColor(Color.rgb(18,20,27));}dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT);
     }
 
-    private void showBrushManager(){List<BrushSettings> list=canvasView.customBrushes();if(list.isEmpty()){toast("还没有自定义画笔");return;}LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setPadding(dp(16),dp(8),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(rows);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("管理画笔").setView(scroll).setNegativeButton("关闭",null).create();for(BrushSettings brush:list){LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(8),dp(3),dp(8),dp(3));TextView label=text(brush.presetName,16,Color.WHITE);label.setSingleLine(true);label.setGravity(Gravity.CENTER_VERTICAL);row.addView(label,new LinearLayout.LayoutParams(dp(230),dp(50)));Button delete=miniButton("删除画笔");delete.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("删除画笔").setMessage("只删除“"+brush.presetName+"”，其他画笔不会受影响。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{canvasView.deleteCustomBrush(brush);rebuildBrushInspector();dialog.dismiss();showBrushManager();}).show());Button rename=miniButton("重命名");rename.setOnClickListener(v->showBrushRenameDialog(brush.presetName,dialog));row.addView(delete,new LinearLayout.LayoutParams(dp(105),dp(42)));row.addView(rename,new LinearLayout.LayoutParams(dp(95),dp(42)));rows.addView(row);}dialog.setOnDismissListener(d->restoreMainToolInteraction());dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(dp(500),ViewGroup.LayoutParams.WRAP_CONTENT);}
+    private void showBrushManager(){List<BrushSettings> list=canvasView.customBrushes();if(list.isEmpty()){toast("还没有自定义画笔");return;}LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);rows.setPadding(dp(16),dp(8),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(rows);AlertDialog dialog=new AlertDialog.Builder(this).setTitle("管理画笔").setView(scroll).setNegativeButton("关闭",null).create();for(BrushSettings brush:list){LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(8),dp(3),dp(8),dp(3));TextView label=text(brush.presetName,16,Color.BLACK);label.setSingleLine(true);label.setGravity(Gravity.CENTER_VERTICAL);row.addView(label,new LinearLayout.LayoutParams(dp(230),dp(50)));Button delete=miniButton("删除画笔");delete.setOnClickListener(v->new AlertDialog.Builder(this).setTitle("删除画笔").setMessage("只删除“"+brush.presetName+"”，其他画笔不会受影响。").setNegativeButton("取消",null).setPositiveButton("删除",(d,w)->{canvasView.deleteCustomBrush(brush);rebuildBrushInspector();dialog.dismiss();showBrushManager();}).show());Button rename=miniButton("重命名");rename.setOnClickListener(v->showBrushRenameDialog(brush.presetName,dialog));row.addView(delete,new LinearLayout.LayoutParams(dp(105),dp(42)));row.addView(rename,new LinearLayout.LayoutParams(dp(95),dp(42)));rows.addView(row);}dialog.setOnDismissListener(d->restoreMainToolInteraction());dialog.show();if(dialog.getWindow()!=null)dialog.getWindow().setLayout(dp(500),ViewGroup.LayoutParams.WRAP_CONTENT);}
     private void showBrushRenameDialog(String oldName,Dialog manager){EditText name=new EditText(this);name.setText(oldName);new AlertDialog.Builder(this).setTitle("重命名画笔").setView(name).setNegativeButton("取消",null).setPositiveButton("确定",(d,w)->{String n=name.getText().toString().trim();if(canvasView.renameCustomBrush(oldName,n)){rebuildBrushInspector();manager.dismiss();showBrushManager();}else toast("名称为空或已经存在");}).show();}
     private void restoreMainToolInteraction(){if(canvasView!=null)canvasView.cancelTransientInput();Button[] buttons={toolBrushButton,toolEraserButton,toolPickerButton,toolFillButton,toolShapeButton,toolSelectButton,toolTextButton,toolGuideButton,toolPenButton};for(Button button:buttons)if(button!=null){button.setEnabled(true);button.setClickable(true);}updateToolSelection();}
 
@@ -616,7 +616,11 @@ public final class MainActivity extends Activity {
         ColorWheelView brushColorWheel = new ColorWheelView(this); brushColorWheel.setColor(canvasView.brush().color);
         brushColorWheel.setListener((color, finished) -> setBrushColor(color, finished));
         panel.addView(brushColorWheel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(108)));
-        colorPreview = null;
+        colorPreview = text(String.format(Locale.US, "#%06X", canvasView.brush().color & 0xFFFFFF), 13, contrastColor(canvasView.brush().color));
+        colorPreview.setGravity(Gravity.CENTER);
+        colorPreview.setBackground(makeRounded(canvasView.brush().color, 9));
+        colorPreview.setOnClickListener(v -> showColorDialog());
+        panel.addView(colorPreview, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)));
         panel.addView(buildPalette(true)); panel.addView(text("最近绘画使用的颜色", 12, MUTED));
         brushHistoryColorGrid = new GridLayout(this); brushHistoryColorGrid.setColumnCount(5);
         for (Integer color : recentColors) { Button swatch = miniButton(""); swatch.setTag(color); swatch.setOnClickListener(v -> setBrushColor(color, true)); brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(34), dp(28))); }
@@ -1513,11 +1517,11 @@ public final class MainActivity extends Activity {
 
     private Button toolbarButton(String label) {
         Button button = new Button(this);
-        button.setText(label); button.setTextColor(TEXT); button.setTextSize(12); button.setAllCaps(false);
-        button.setPadding(dp(7), 0, dp(7), 0); button.setBackground(makeRounded(Color.rgb(49, 53, 68), 9));
+        button.setText(label); button.setTextColor(TEXT); button.setTextSize(11); button.setAllCaps(false);
+        button.setPadding(dp(4), 0, dp(4), 0); button.setBackground(makeRounded(Color.rgb(49, 53, 68), 8));
         button.setOnTouchListener((v, event) -> { if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) { v.animate().scaleX(.95f).scaleY(.95f).setDuration(60).start(); v.setAlpha(.78f); } else if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP || event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) { v.animate().scaleX(1f).scaleY(1f).setDuration(80).start(); v.setAlpha(1f); } return false; });
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(80), dp(36));
-        params.setMargins(dp(3), 0, dp(3), 0); button.setLayoutParams(params); return button;
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(74), dp(32));
+        params.setMargins(dp(2), 0, dp(2), 0); button.setLayoutParams(params); return button;
     }
 
     private Button panelButton(String label) {
