@@ -1439,6 +1439,19 @@ public final class MainActivity extends Activity {
         for (int value : recentColors) { if (saved.length() > 0) saved.append(','); saved.append(Integer.toHexString(value)); }
         getSharedPreferences("ui_state", MODE_PRIVATE).edit().putString("recent_colors", saved.toString()).apply();
         refreshColorHistory();
+        refreshBrushColorHistory();
+    }
+
+    private void refreshBrushColorHistory() {
+        if (brushHistoryColorGrid == null) return;
+        brushHistoryColorGrid.removeAllViews();
+        for (int color : recentColors) {
+            Button swatch = miniButton("");
+            swatch.setTag(color);
+            swatch.setOnClickListener(v -> setBrushColor(color, true));
+            brushHistoryColorGrid.addView(swatch, new ViewGroup.LayoutParams(dp(42), dp(36)));
+        }
+        markSelectedColor(brushHistoryColorGrid, canvasView.brush().color);
     }
 
     private void refreshColorHistory() {

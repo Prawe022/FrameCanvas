@@ -15,7 +15,7 @@ import java.util.Map;
 
 /** Distance-resampled Shape + Grain stamp engine. All textures are prepared before a stroke. */
 public final class StampBrushEngine {
-    private static final int TIP_SIDE=512,VARIANTS=4,MAX_CACHED_TIP_SETS=5;
+    private static final int TIP_SIDE=256,VARIANTS=4,MAX_CACHED_TIP_SETS=5;
     private static final LinkedHashMap<Integer,Bitmap[]> TIP_CACHE=new LinkedHashMap<>(8,.75f,true);
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final RectF destination=new RectF();
@@ -44,9 +44,9 @@ public final class StampBrushEngine {
     }
     public void cancel(){target=null;}
 
-    private void stampQuadratic(float x0,float y0,float cx,float cy,float x1,float y1,float p0,float p1,float tilt0,float tilt1,float orientation0,float orientation1){float estimate=(float)(Math.hypot(cx-x0,cy-y0)+Math.hypot(x1-cx,y1-cy));int steps=Math.max(1,Math.min(24,(int)Math.ceil(estimate/3f)));float px=x0,py=y0,pp=p0,pt=tilt0,po=orientation0;for(int i=1;i<=steps;i++){float t=i/(float)steps,u=1f-t,nx=u*u*x0+2f*u*t*cx+t*t*x1,ny=u*u*y0+2f*u*t*cy+t*t*y1,np=p0+(p1-p0)*t,nt=tilt0+(tilt1-tilt0)*t,no=orientation0+(orientation1-orientation0)*t;stampSegment(px,py,nx,ny,pp,np,pt,nt,po,no);px=nx;py=ny;pp=np;pt=nt;po=no;}}
+    private void stampQuadratic(float x0,float y0,float cx,float cy,float x1,float y1,float p0,float p1,float tilt0,float tilt1,float orientation0,float orientation1){float estimate=(float)(Math.hypot(cx-x0,cy-y0)+Math.hypot(x1-cx,y1-cy));int steps=Math.max(1,Math.min(12,(int)Math.ceil(estimate/4f)));float px=x0,py=y0,pp=p0,pt=tilt0,po=orientation0;for(int i=1;i<=steps;i++){float t=i/(float)steps,u=1f-t,nx=u*u*x0+2f*u*t*cx+t*t*x1,ny=u*u*y0+2f*u*t*cy+t*t*y1,np=p0+(p1-p0)*t,nt=tilt0+(tilt1-tilt0)*t,no=orientation0+(orientation1-orientation0)*t;stampSegment(px,py,nx,ny,pp,np,pt,nt,po,no);px=nx;py=ny;pp=np;pt=nt;po=no;}}
 
-    private void stampSegment(float x1,float y1,float x2,float y2,float p1,float p2,float tilt1,float tilt2,float orientation1,float orientation2){float dx=x2-x1,dy=y2-y1,distance=(float)Math.hypot(dx,dy);if(distance<.001f)return;float direction=(float)Math.toDegrees(Math.atan2(dy,dx));float cursor=distanceToNext;while(cursor<=distance){float t=cursor/distance,p=p1+(p2-p1)*t;drawDab(x1+dx*t,y1+dy*t,p,tilt1+(tilt2-tilt1)*t,orientation1+(orientation2-orientation1)*t,direction);float diameter=Math.max(.7f,settings.size*sizeFactor(p));cursor+=Math.max(.55f,diameter*Math.max(.018f,Math.min(.3f,settings.spacing)));}distanceToNext=Math.max(0f,cursor-distance);}
+    private void stampSegment(float x1,float y1,float x2,float y2,float p1,float p2,float tilt1,float tilt2,float orientation1,float orientation2){float dx=x2-x1,dy=y2-y1,distance=(float)Math.hypot(dx,dy);if(distance<.001f)return;float direction=(float)Math.toDegrees(Math.atan2(dy,dx));float cursor=distanceToNext;while(cursor<=distance){float t=cursor/distance,p=p1+(p2-p1)*t;drawDab(x1+dx*t,y1+dy*t,p,tilt1+(tilt2-tilt1)*t,orientation1+(orientation2-orientation1)*t,direction);float diameter=Math.max(.7f,settings.size*sizeFactor(p));cursor+=Math.max(.8f,diameter*Math.max(.018f,Math.min(.3f,settings.spacing)));}distanceToNext=Math.max(0f,cursor-distance);}
 
     private void drawDab(float x,float y,float pressure,float tilt,float orientation,float pathAngle){
         float jitter=1f+(random.nextFloat()*2f-1f)*settings.sizeJitter,diameter=Math.max(.7f,settings.size*sizeFactor(pressure)*Math.max(.08f,jitter));float scatterRadius=diameter*settings.scatter;if(scatterRadius>0f){double a=random.nextDouble()*Math.PI*2d;float r=scatterRadius*(float)Math.sqrt(random.nextDouble());x+=Math.cos(a)*r;y+=Math.sin(a)*r;}
