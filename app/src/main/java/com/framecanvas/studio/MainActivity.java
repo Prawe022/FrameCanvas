@@ -1022,7 +1022,7 @@ public final class MainActivity extends Activity {
     private void refreshCurrentThumbnail() {
         if (timelineItems.isEmpty()) return;
         int index = canvasView.currentIndex();
-        if (index < 0 || index >= timelineItems.size()) return;
+        if (index < 0 || index >= timelineItems.size() || index >= canvasView.frames().size()) return;
         ImageView image = (ImageView) timelineItems.get(index).getChildAt(0);
         recycleImageView(image);
         image.setImageBitmap(makeThumbnail(canvasView.frames().get(index)));
@@ -1065,7 +1065,8 @@ public final class MainActivity extends Activity {
     private void updateTimelineSelection() {
         if (frameStatus == null) return;
         int selected = canvasView.currentIndex();
-        for (int i = 0; i < timelineItems.size(); i++) {
+        int visibleCount=Math.min(timelineItems.size(),canvasView.frames().size());
+        for (int i = 0; i < visibleCount; i++) {
             int color = i == selected ? ACCENT : (i >= loopStart && i <= loopEnd ? Color.rgb(52, 57, 75) : PANEL_2);
             GradientDrawable marker=makeRounded(color,10);
             if(i==loopStart&&i==loopEnd)marker.setStroke(dp(4),Color.rgb(255,210,70));

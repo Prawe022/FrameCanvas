@@ -279,7 +279,6 @@ public final class FrameCanvasView extends View {
             current = frames.get(currentIndex);
             if(lastDrawnFrame==removed)lastDrawnFrame=null;
             postDelayed(removed::recycle,2000);
-            if(listener!=null)listener.onFrameChanged();
         }
         invalidate();
     }
